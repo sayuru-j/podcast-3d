@@ -6,3 +6,10 @@ scene/caplanthe.blend.stamp
 # python bytecode and scratch work
 __pycache__/
 work/
+
+# videos rendered from the desk UI
+renders/ui/
+
+# desk frontend
+web/app/node_modules/
+web/app/dist/
