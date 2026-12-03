@@ -1,0 +1,219 @@
+"""Apply audio-driven performance to the CapLanthe scene and render a frame range (one chunk).
+
+  blender -b scene/caplanthe.blend -P scripts/render_chunk.py -- --perf work/ep/perf.npz --start 0 --end 1440 \
+          --out work/ep/chunks/c0000.mp4 [--samples 16] [--percent 100] [--still frame.png]
+
+Frames are 0-based in perf.npz and mapped to Blender frames 1..N. Only keys the requested range, so
+memory/time per chunk is constant no matter how long the episode is."""
+import bpy, sys, os, math, time
+import numpy as np
+from mathutils import Vector, Euler, Matrix, Quaternion
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+def arg(k, d=None, t=str):
+    return t(argv[argv.index(k) + 1]) if k in argv else d
+PERF = arg("--perf"); START = arg("--start", 0, int); END = arg("--end", None, int)
+OUT = arg("--out"); SAMPLES = arg("--samples", 16, int); PCT = arg("--percent", 100, int); STILL = arg("--still")
+D = np.load(PERF, allow_pickle=False); FPS = int(D["fps"]); N = int(D["n"]); CAMS = [str(c) for c in D["cams"]]
+END = min(N, END if END is not None else N)
+s = bpy.context.scene; s.render.fps = FPS
+fr = np.arange(START, END); bf = fr + 1                      # blender frame numbers
+def ch(name): return D[name][START:END].astype(np.float64)
+
+def fcurve(o, path, idx, values, interp='LINEAR'):
+    ad = o.animation_data or o.animation_data_create()
+    if ad.action is None: ad.action = bpy.data.actions.new(o.name + "_act")
+    act = ad.action
+    fc = act.fcurves.find(path, index=idx) or act.fcurves.new(path, index=idx)
+    k0 = len(fc.keyframe_points); fc.keyframe_points.add(len(values))
+    co = np.empty(2 * len(values)); co[0::2] = bf; co[1::2] = values
+    pts = fc.keyframe_points
+    # write only the new points
+    allco = np.empty(2 * len(pts)); pts.foreach_get("co", allco); allco[2 * k0:] = co; pts.foreach_set("co", allco)
+    ip = {'LINEAR': 1, 'CONSTANT': 0, 'BEZIER': 2}[interp]
+    allip = np.empty(len(pts), dtype=np.int32); pts.foreach_get("interpolation", allip); allip[k0:] = ip; pts.foreach_set("interpolation", allip)
+    fc.update()
+
+def ob(name): return bpy.data.objects[name]
+R = math.radians
+bpy.context.view_layer.update()
+heads = {t: ob(f"{t}_HeadPiv").matrix_world.translation.copy() for t in ("Jotha", "Hez")}
+cam_objs = [ob(c) for c in CAMS]
+
+# ------------------------------------------------------------ director camera
+dc = bpy.data.objects.get("DirectorCam")
+if dc is None:
+    dc = bpy.data.objects.new("DirectorCam", bpy.data.cameras.new("DirectorCam")); s.collection.objects.link(dc)
+dc.data.sensor_width = 36; dc.data.clip_start = 0.05; dc.data.dof.use_dof = True; dc.rotation_mode = 'XYZ'
+ci = D["cam.index"][START:END]; prog = ch("cam.progress"); mv = D["cam.move"][START:END]; pun = ch("cam.punch"); shot = D["shot.id"][START:END]
+n = len(fr); LOC = np.zeros((n, 3)); ROT = np.zeros((n, 3)); LENS = np.zeros(n); FOC = np.zeros(n); FST = np.zeros(n)
+t = fr / FPS
+rng = np.random.default_rng(0)
+def hnoise(tt, f, ph): return np.sin(tt * f + ph) * 0.6 + np.sin(tt * f * 2.3 + ph * 1.7) * 0.4
+for i in range(n):
+    c = cam_objs[ci[i]]; base = c.matrix_world.translation.copy(); tgt = Vector(c["target"])
+    name = CAMS[ci[i]]; subj = name.split("_")[-1]
+    p = prog[i]; e = p * p * (3 - 2 * p)
+    loc = base.copy(); fwd = (tgt - base).normalized(); right = fwd.cross(Vector((0, 0, 1))).normalized()
+    if mv[i] == 1: loc = base + (tgt - base) * (0.10 * e)                       # slow push-in
+    elif mv[i] == 2: loc = base + right * (0.12 * (e - 0.5))                     # lateral drift
+    sid = int(shot[i]); ph = sid * 1.37
+    look = tgt + right * 0.01 * hnoise(t[i], 0.9, ph) + Vector((0, 0, 0.006 * hnoise(t[i], 0.7, ph + 2)))   # handheld float
+    lens = c.data.lens * (1.0 + 0.22 * pun[i])
+    if pun[i] > 0 and (i == 0 or pun[i - 1] == 0 or (i >= 1 and fr[i] - fr[max(0, i - 3)] <= 3 and pun[max(0, i - 3)] == 0)):
+        look = look + Vector((0, 0, 0.012))                                     # punch-in kick
+    q = (look - loc).to_track_quat('-Z', 'Y').to_euler()
+    LOC[i] = loc; ROT[i] = (q.x, q.y, q.z); LENS[i] = lens
+    focus = heads[subj] if subj in heads else tgt
+    FOC[i] = (focus - loc).length; FST[i] = c.data.dof.aperture_fstop if c.data.dof.use_dof else 8.0
+# unwrap euler angles to avoid flips
+ROT = np.unwrap(ROT, axis=0)
+for k in range(3): fcurve(dc, "location", k, LOC[:, k], 'LINEAR'); fcurve(dc, "rotation_euler", k, ROT[:, k], 'LINEAR')
+for path, vals in (("lens", LENS), ("dof.focus_distance", FOC), ("dof.aperture_fstop", FST)):
+    fcurve(dc.data, path, 0, vals, 'LINEAR')
+# hard cuts: make the key at each cut constant from the previous frame
+for fc in list(dc.animation_data.action.fcurves) + list(dc.data.animation_data.action.fcurves):
+    kp = fc.keyframe_points
+    for i in range(1, n):
+        if shot[i] != shot[i - 1]:
+            kp[len(kp) - n + i - 1].interpolation = 'CONSTANT'
+s.camera = dc
+
+# ------------------------------------------------------------ characters
+def rest(o, key, val):
+    if key not in o: o[key] = val
+    return o[key]
+for tag in ("Jotha", "Hez"):
+    other = "Hez" if tag == "Jotha" else "Jotha"
+    g = lambda k: ch(f"{tag}.{k}")
+    op, wd, bl, br, sm = g("mouth_open"), g("mouth_wide"), g("blink"), g("brow"), g("smile")
+    root = ob(f"{tag}_Root")
+    v2 = "mouth_open" in root.keys()
+    if v2:
+        # shape-key rig: custom props on the root drive Half/Open/O/Wide/Smile/BrowUp/Blink on every face mesh
+        half = np.clip(op / 0.5, 0, 1) * (1 - np.clip((op - 0.5) / 0.5, 0, 1)); full = np.clip((op - 0.5) / 0.5, 0, 1)
+        for prop, vals in (("mouth_half", half), ("mouth_open", full), ("mouth_o", op * (1 - wd) * 0.7), ("mouth_wide", op * wd * 0.6),
+                           ("smile", np.clip(sm * 0.7, 0, 1)), ("brow_up", np.clip(br, 0, 1)), ("brow_frown", np.zeros(n)), ("blink", bl)):
+            fcurve(root, f'["{prop}"]', 0, vals)
+    else:
+        mp = ob(f"{tag}_MouthPiv")
+        fcurve(mp, "scale", 0, 0.82 + 0.28 * wd - 0.12 * op * (1 - wd) + 0.1 * sm)
+        fcurve(mp, "scale", 2, 0.12 + 1.0 * op * (1 - 0.3 * wd))
+        fcurve(mp, "scale", 1, np.ones(n))
+        fcurve(ob(f"{tag}_JawPiv"), "rotation_euler", 0, R(1) * 7 * op)
+        for side in ("L", "R"):
+            fcurve(ob(f"{tag}_LidPivUp{side}"), "rotation_euler", 0, R(1) * (-22 + 104 * bl - 8 * br))
+            fcurve(ob(f"{tag}_LidPivLo{side}"), "rotation_euler", 0, R(1) * (28 - 18 * bl))
+            bp = ob(f"{tag}_BrowPiv{side}"); z0 = rest(bp, "z0", bp.location.z)
+            fcurve(bp, "location", 2, z0 + 0.009 * br)
+    # gaze target: other host's head, blended toward the active camera when glancing
+    neck = ob(f"{tag}_NeckPiv"); hp = ob(f"{tag}_HeadPiv")
+    inv = neck.matrix_world.inverted(); hw = hp.matrix_world.translation
+    gl = g("glance"); other_h = heads[other]
+    yaw = np.zeros(n); pitch = np.zeros(n)
+    for i in range(n):
+        tw = other_h.lerp(Vector(LOC[i]), float(gl[i]))
+        d = inv.to_3x3() @ (tw - hw)
+        yaw[i] = math.atan2(d.x, -d.y); pitch[i] = -math.atan2(d.z, math.hypot(d.x, d.y))
+    hx, hy, hz = g("head_x"), g("head_y"), g("head_z")
+    head_yaw = 0.55 * yaw; head_pitch = 0.4 * pitch
+    rig = bpy.data.objects.get(f"{tag}_Rig")
+    if rig is not None:
+        # Meshy rig: head nod/turn as a quaternion layered (COMBINE) on the sit-idle NLA loop; face via root props above
+        from mathutils import Euler
+        yaw_rel = 0.35 * (yaw - yaw.mean()); qs = np.zeros((n, 4))
+        for i in range(n):
+            qs[i] = Euler((0.3 * pitch[i] * 0 + R(1) * hx[i] * 0.8, yaw_rel[i] + R(1) * hz[i] * 0.8, R(1) * hy[i] * 0.6), 'XYZ').to_quaternion()
+        for k in range(4): fcurve(rig, 'pose.bones["Head"].rotation_quaternion', k, qs[:, k])
+        sp_lean = g("lean")
+        for side, gg in (("R", g("gesture_r")), ("L", g("gesture_l"))):
+            wt = bpy.data.objects.get(f"{tag}_Wrist{side}")
+            if wt is None: continue
+            z0 = rest(wt, "z0", wt.location.z); y0 = rest(wt, "y0", wt.location.y)
+            fcurve(wt, "location", 2, z0 + 0.07 * gg); fcurve(wt, "location", 1, y0 + 0.03 * gg)
+        continue
+    fcurve(hp, "rotation_euler", 0, head_pitch + R(1) * hx)
+    fcurve(hp, "rotation_euler", 1, R(1) * hy)
+    fcurve(hp, "rotation_euler", 2, head_yaw + R(1) * hz)
+    for side in ("L", "R"):
+        e = ob(f"{tag}_EyePiv{side}")
+        fcurve(e, "rotation_euler", 0, np.clip(pitch - head_pitch - R(1) * hx, -0.5, 0.5) + R(1) * g("saccade_x") * 0.5)
+        fcurve(e, "rotation_euler", 2, np.clip(yaw - head_yaw - R(1) * hz, -0.6, 0.6) + R(1) * g("saccade_z") * 0.5)
+    sp = ob(f"{tag}_Spine"); b = g("breath"); lean = g("lean")
+    fcurve(sp, "rotation_euler", 0, sp.get("rx0", 0.0) + R(1) * lean * (0.6 if v2 else 1.0))
+    fcurve(sp, "scale", 0, 1 + 0.01 * b); fcurve(sp, "scale", 1, 1 + 0.012 * b); fcurve(sp, "scale", 2, 1 + 0.008 * b)
+    grr, gll, shr, wob = g("gesture_r"), g("gesture_l"), g("shrug"), g("hand_wobble")
+    for side, gg, sgn in (("R", grr, -1), ("L", gll, 1)):
+        sh = ob(f"{tag}_Shoulder{side}"); el = ob(f"{tag}_Elbow{side}"); w = ob(f"{tag}_Wrist{side}")
+        z0 = rest(sh, "z0", sh.location.z)
+        s0 = rest(sh, "r0", list(sh.rotation_euler)); e0 = rest(el, "r0", list(el.rotation_euler)); w0 = rest(w, "r0", list(w.rotation_euler))
+        fcurve(sh, "location", 2, z0 + 0.025 * shr)
+        if v2:   # empties are oriented: -Y along the bone, X = hinge axis
+            fcurve(sh, "rotation_euler", 0, s0[0] + R(1) * (-14 * gg))
+            fcurve(sh, "rotation_euler", 1, np.full(n, s0[1])); fcurve(sh, "rotation_euler", 2, np.full(n, s0[2]))
+            fcurve(el, "rotation_euler", 0, e0[0] + R(1) * (-48 * gg - 4 * shr + 4 * gg * wob))
+            fcurve(el, "rotation_euler", 1, e0[1] + R(1) * (sgn * 10 * gg * wob))
+            fcurve(el, "rotation_euler", 2, np.full(n, e0[2]))
+            fcurve(w, "rotation_euler", 0, w0[0] + R(1) * (-25 * gg + 6 * shr))
+            fcurve(w, "rotation_euler", 1, w0[1] + R(1) * (sgn * -45 * gg))
+            fcurve(w, "rotation_euler", 2, np.full(n, w0[2]))
+        else:
+            fcurve(sh, "rotation_euler", 0, R(1) * (-18 * gg))
+            fcurve(sh, "rotation_euler", 1, R(1) * (sgn * 10 * gg))
+            fcurve(el, "rotation_euler", 0, R(1) * (-62 * gg - 4 * shr + 3 * gg * wob))
+            fcurve(el, "rotation_euler", 2, R(1) * (sgn * -18 * gg + 8 * gg * wob))
+            fcurve(w, "rotation_euler", 1, w0[1] + R(1) * (sgn * 35 * gg))
+            fcurve(w, "rotation_euler", 0, w0[0] + R(1) * (20 * gg + 10 * shr))
+# VU needles follow each host's level
+for i, tag in enumerate(("Jotha", "Hez")):
+    pv = bpy.data.objects.get(f"VUPivot{i}")
+    if pv:
+        lv = np.clip(ch(f"{tag}.mouth_open") * 1.2, 0, 1)
+        fcurve(pv, "rotation_euler", 2, R(1) * (45 - 90 * lv))
+
+# ------------------------------------------------------------ render
+s.frame_start = START + 1; s.frame_end = END
+s.eevee.taa_render_samples = SAMPLES; s.render.resolution_percentage = PCT
+if os.environ.get("CAPLANTHE_ENGINE", "").lower() == "cycles":
+    # RTX path for a test render. OptiX on Turing, CUDA if OptiX has no devices. Default stays Eevee.
+    s.render.engine = 'CYCLES'
+    s.cycles.device = 'GPU'; s.cycles.samples = SAMPLES; s.cycles.use_denoising = True
+    prefs = bpy.context.preferences.addons['cycles'].preferences
+    picked = None
+    for dtype in ('OPTIX', 'CUDA'):
+        try:
+            prefs.compute_device_type = dtype
+        except Exception as ex:
+            print("CYCLES_GPU skip", dtype, ex); continue
+        prefs.get_devices()
+        gpus = [d for d in prefs.devices if d.type == dtype]
+        if not gpus:
+            continue
+        for d in prefs.devices:
+            d.use = d.type == dtype
+        picked = dtype
+        print("CYCLES_GPU", dtype, [d.name for d in gpus])
+        break
+    if picked is None:
+        s.cycles.device = 'CPU'; print("CYCLES_GPU NONE")
+    else:
+        s.cycles.denoiser = 'OPTIX' if picked == 'OPTIX' else 'OPENIMAGEDENOISE'
+RES = arg("--res")
+if RES:
+    s.render.resolution_x, s.render.resolution_y = map(int, RES.lower().split("x")); s.render.resolution_percentage = 100
+TIMES = []
+def pre(scene, *a): TIMES.append(time.time())
+bpy.app.handlers.render_pre.append(pre)
+if STILL:
+    fr_still = arg("--frame", START, int)
+    s.frame_set(fr_still + 1); s.render.filepath = STILL; bpy.ops.render.render(write_still=True)
+else:
+    out_abs = os.path.abspath(OUT)
+    os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+    s.render.image_settings.file_format = 'FFMPEG'
+    s.render.ffmpeg.format = 'MPEG4'; s.render.ffmpeg.codec = 'H264'; s.render.ffmpeg.constant_rate_factor = 'HIGH'
+    s.render.ffmpeg.ffmpeg_preset = 'GOOD'; s.render.ffmpeg.gopsize = FPS; s.render.ffmpeg.audio_codec = 'NONE'
+    # A relative path is not opened by the ffmpeg writer in this Blender build, so the chunk file never appears.
+    s.render.filepath = out_abs; s.render.use_file_extension = False
+    t0 = time.time(); bpy.ops.render.render(animation=True); el = time.time() - t0
+    print(f"CHUNK_DONE frames={END - START} seconds={el:.1f} per_frame={el / max(1, END - START):.2f}")

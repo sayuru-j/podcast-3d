@@ -1,0 +1,299 @@
+"""Meshy AI characters (Jotha + Hez) seated at the table.  CAPLANTHE_CHARS=meshy (default) | procedural.
+
+assets/meshy/jotha.fbx (T-pose, white shirt) and hez.fbx (A-pose, black sweater) are Meshy rigs with 24
+Mixamo-style bones.  We keep their baked textures and shading, parent each armature to <Tag>_Root (same LAYOUT
+as before) and seat them with IK: arm IK -> <Tag>_WristL/R targets on the table, leg IK -> <Tag>_FootL/R targets
+on the floor, hands aimed flat along the table.  Face: shape keys on the body mesh (Half/Open/O/Wide/Smile/
+BrowUp/BrowFrown/Blink, see meshy_face.py) driven by the same <Tag>_Root custom props as the procedural rig.
+Pipeline empties (<Tag>_HeadPiv, _MouthPiv, _NeckPiv, ...) are bone-parented so cameras/mics/gaze still work."""
+import bpy, math, os
+from mathutils import Vector, Matrix
+from lib import *
+
+MESHY = os.path.join(ROOT, "assets", "meshy")
+PROPS = ["mouth_half", "mouth_open", "mouth_o", "mouth_wide", "smile", "brow_up", "brow_frown", "blink"]
+import glob as _glob
+def _sit(d):
+    f = sorted(_glob.glob(os.path.join(MESHY, "seated", d, "*.fbx")))
+    return os.path.relpath(f[0], MESHY) if f else None
+# seated Mixamo 'Chair Sit Idle' exports (preferred) - fall back to the T/A-pose rigs
+CFG = {
+    "Jotha": dict(file=_sit("jotha_sit") or "jotha.fbx", base_fix=None, phase=0.0),
+    "Hez": dict(file=_sit("hez_sit") or "hez.fbx", base_fix="seated/hez_sit/baseColor_label_fixed.png", phase=1.3),
+}
+IDLE_SEGMENTS = ((541, 641), (1, 81))   # upright part of the 60 fps clip (frames 120-480 are a deep forward lean)
+SRC_FPS = 60.0
+# seated pose (root space: character faces -Y, its left is +X)
+POSE = dict(back=0.13, hip_above_seat=0.04, hip_above_seat_sit=0.1, lean=22, wrist=(0.19, -0.37, 0.035), elbow_pole=(0.55, 0.25, 0.55),
+            foot=(0.13, -0.36, 0.09), knee_pole=(0.13, -1.2, 0.9), arm_pole_angle=-90, leg_pole_angle=-90)
+
+def seat_height(loc):
+    dg = bpy.context.evaluated_depsgraph_get()
+    hit, p, n, i, o, m = bpy.context.scene.ray_cast(dg, Vector((loc[0], loc[1], 2.5)), Vector((0, 0, -1)))
+    return p.z if hit else 0.45
+
+def empty(name, loc, parent, size=0.04):
+    e = bpy.data.objects.new(name, None); link(e); e.empty_display_size = size; e.parent = parent; e.location = loc
+    return e
+
+def bone_child(name, arm, bone, world_pos):
+    e = bpy.data.objects.new(name, None); link(e); e.empty_display_size = 0.03
+    bpy.context.view_layer.update()
+    e.parent = arm; e.parent_type = 'BONE'; e.parent_bone = bone
+    pb = arm.pose.bones[bone]
+    bone_mw = arm.matrix_world @ pb.matrix @ Matrix.Translation((0, pb.bone.length, 0))   # BONE parenting is relative to the tail
+    e.matrix_parent_inverse = bone_mw.inverted(); e.matrix_world = Matrix.Translation(world_pos)
+    return e
+
+def import_char(tag, cfg):
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.fbx(filepath=os.path.join(MESHY, cfg["file"]))
+    new = [o for o in bpy.data.objects if o not in before]
+    arm = next(o for o in new if o.type == 'ARMATURE'); body = next(o for o in new if o.type == 'MESH')
+    for o in new:
+        if o.type == 'MESH' and o.animation_data: o.animation_data_clear()
+    arm.name = f"{tag}_Rig"; arm.data.name = f"{tag}_RigData"; body.name = f"{tag}_Body"; body.data.name = f"{tag}_BodyMesh"
+    for o in new:
+        for c in list(o.users_collection): c.objects.unlink(o)
+        link(o)
+    fdir = os.path.dirname(os.path.join(MESHY, cfg["file"]))
+    ext = {}                                    # Meshy's loose texture files next to the FBX (keeps the .blend small)
+    for fn in os.listdir(fdir):
+        if not fn.lower().endswith(".png") or "fixed" in fn: continue
+        low = fn.lower()
+        kind = "normal" if "_normal" in low else "roughness" if "_roughness" in low else "metallic" if "_metallic" in low else "basecolor"
+        ext[kind] = os.path.join(fdir, fn)
+    for m in body.data.materials:
+        m.name = f"{tag}_Meshy"
+        for n in m.node_tree.nodes:
+            if n.type == 'TEX_IMAGE' and n.image:
+                low = n.image.name.lower(); kind = next((k for k in ("normal", "roughness", "metallic") if k in low), "basecolor")
+                if kind in ext:
+                    old = n.image; cs = old.colorspace_settings.name
+                    n.image = bpy.data.images.load(ext[kind], check_existing=True); n.image.colorspace_settings.name = cs
+                    if old.users == 0: bpy.data.images.remove(old)
+        for n in m.node_tree.nodes:
+            if n.type == 'TEX_IMAGE' and n.image:
+                n.image.name = f"{tag}_{n.image.name}"
+                if cfg["base_fix"] and "baseColor" in n.image.name and os.path.exists(os.path.join(MESHY, cfg["base_fix"])):
+                    n.image = bpy.data.images.load(os.path.join(MESHY, cfg["base_fix"])); n.image.name = f"{tag}_baseColor_fixed"
+    return arm, body
+
+def make_idle(arm, tag, fps, phase_s):
+    """Rebuild the sit-idle take as a retimed, seamless loop of its upright segment and put it on an NLA track
+    (cycled), so render_chunk's head nods can COMBINE on top as the active action."""
+    ad = arm.animation_data; src = ad.action if ad else None
+    if src is None: return None
+    act = bpy.data.actions.new(f"{tag}_SitIdle"); sc = fps / SRC_FPS
+    seg_len = sum(b - a for a, b in IDLE_SEGMENTS)
+    for fc in src.fcurves:
+        if not fc.data_path.startswith("pose.bones"): continue          # drop object-level transforms
+        nf = act.fcurves.new(fc.data_path, index=fc.array_index, action_group=fc.group.name if fc.group else "")
+        t0 = 0; pts = []
+        for a, b in IDLE_SEGMENTS:
+            for f in range(a, b):
+                pts.append(((t0 + f - a) * sc, fc.evaluate(f)))
+            t0 += b - a
+        pts.append((seg_len * sc, fc.evaluate(IDLE_SEGMENTS[0][0])))   # close the loop
+        nf.keyframe_points.add(len(pts))
+        for kp, (t, v) in zip(nf.keyframe_points, pts): kp.co = (t, v); kp.interpolation = 'LINEAR'
+        nf.modifiers.new('CYCLES')
+    ad.action = None
+    tr = ad.nla_tracks.new(); tr.name = "SitIdle"
+    off = phase_s * fps
+    st = tr.strips.new("SitIdle", -int(seg_len * sc * 2), act)
+    st.action_frame_start = off; st.action_frame_end = off + 400000; st.frame_end = st.frame_start + 400000
+    st.blend_type = 'REPLACE'; st.extrapolation = 'HOLD'
+    ad.action_blend_type = 'COMBINE'        # active action (head nods/turns from render_chunk) is layered on top
+    bpy.data.actions.remove(src)
+    return act
+
+def ik(arm, bone, target, pole, chain, pole_angle):
+    c = arm.pose.bones[bone].constraints.new('IK'); c.target = target; c.pole_target = pole
+    c.chain_count = chain; c.pole_angle = math.radians(pole_angle); c.use_stretch = False
+    return c
+
+def _deformed_verts(body):
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = body.evaluated_get(dg); mw = ev.matrix_world
+    me = ev.to_mesh(); vs = [mw @ v.co for v in me.vertices]; ev.to_mesh_clear()
+    return vs
+
+def _sole_z(verts, arm, B):
+    """Bottom of the shoe mesh, not the toe-bone tail (that tail sits inside the shoe)."""
+    head = arm.matrix_world @ arm.pose.bones[f"{B}Foot"].head
+    toe = arm.matrix_world @ arm.pose.bones[f"{B}ToeBase"].tail
+    ranked = sorted(verts, key=lambda v: min((v - head).length, (v - toe).length))[:50]
+    zs = sorted(v.z for v in ranked)
+    return zs[max(0, int((len(zs) - 1) * 0.08))]
+
+def _pelvis_underside(arm, verts):
+    """Low edge of the pelvis mesh. Hez's sits ~15 cm under the hip bone, Jotha's ~6 cm."""
+    hip = arm.matrix_world @ arm.pose.bones["Hips"].head
+    zs = sorted(v.z for v in verts if (v - hip).length < 0.16 and v.z < hip.z - 0.02)
+    if not zs:
+        return None
+    return zs[max(0, int((len(zs) - 1) * 0.08))]
+
+def _cushion_top(ch):
+    """Median of the upward seat-pan faces. Skips the backrest crown and the armrest tops."""
+    mw = ch.matrix_world; nmat = mw.to_3x3(); zs = []
+    for poly in ch.data.polygons:
+        n = (nmat @ poly.normal).normalized()
+        if n.z < 0.85:
+            continue
+        z = (mw @ poly.center).z
+        if 0.36 < z < 0.62:
+            zs.append(z)
+    if not zs:
+        return None
+    zs.sort()
+    return zs[len(zs) // 2]
+
+def _fit_chair(tag, arm, body):
+    """Drop the cushion until it sits just under the pelvis. Never raise it (that drives it into the thighs)."""
+    ch = bpy.data.objects.get(f"LP_Chair{tag}")
+    if ch is None:
+        return
+    bpy.context.view_layer.update()
+    butt = _pelvis_underside(arm, _deformed_verts(body)); seat = _cushion_top(ch)
+    if butt is None or not seat:
+        print("CHAIRFIT", tag, "skip", butt, seat); return
+    target = butt - 0.01
+    if target < seat - 0.005:
+        ch.scale.z *= target / seat
+        print(f"CHAIRFIT {tag} butt={butt:.3f} seat={seat:.3f} -> {target:.3f}")
+    else:
+        print(f"CHAIRFIT {tag} butt={butt:.3f} seat={seat:.3f} clear")
+
+def _plant_feet(tag, root, arm, body):
+    """Leg IK so each shoe sole rests on the floor. Hips stay put — the sit has enough knee bend to reach."""
+    bpy.context.view_layer.update()
+    verts = _deformed_verts(body)
+    targets = {}
+    for side, B in (("L", "Left"), ("R", "Right")):
+        tail = arm.matrix_world @ arm.pose.bones[f"{B}Leg"].tail
+        sole = _sole_z(verts, arm, B)
+        target = Vector((tail.x, tail.y, tail.z - (sole - 0.004)))
+        ft = empty(f"{tag}_Foot{side}", root.matrix_world.inverted() @ target, root)
+        hip_w = arm.matrix_world @ arm.pose.bones[f"{B}UpLeg"].head
+        knee_w = arm.matrix_world @ arm.pose.bones[f"{B}Leg"].head
+        kd = knee_w - (hip_w + tail) / 2
+        if kd.length < 1e-5:
+            kd = root.matrix_world.to_3x3() @ Vector((0, -1, 0.2))
+        pole = empty(f"{tag}_KneePole{side}", root.matrix_world.inverted() @ (knee_w + kd.normalized() * 0.5), root)
+        ik(arm, f"{B}Leg", ft, pole, 2, POSE["leg_pole_angle"])
+        targets[side] = (ft, B)
+    # one correction: the foot bone can pitch as the shin reaches, so the sole is not exactly the ankle offset
+    bpy.context.view_layer.update()
+    verts = _deformed_verts(body)
+    for side, (ft, B) in targets.items():
+        ft.location.z -= _sole_z(verts, arm, B) - 0.004
+    bpy.context.view_layer.update()
+    verts = _deformed_verts(body)
+    for side, (ft, B) in targets.items():
+        sole = _sole_z(verts, arm, B)
+        tail = arm.matrix_world @ arm.pose.bones[f"{B}Leg"].tail
+        print(f"FOOT {tag} {side} sole={sole:.3f} ankle_err={(tail - ft.matrix_world.translation).length:.3f}")
+
+def _on_table(p, tag):
+    """Clamp a world point onto this host's half of the table top."""
+    z = p.z
+    x0, x1 = (-0.68, -0.08) if tag == "Jotha" else (0.08, 0.68)
+    return Vector((min(x1, max(x0, p.x)), min(0.28, max(-0.34, p.y)), z))
+
+def _hand_local(tag, root, arm, side, B, table_h):
+    """Wrist on the table, in front of this shoulder, inside the arm's reach."""
+    up = arm.pose.bones[f"{B}Arm"]; fa = arm.pose.bones[f"{B}ForeArm"]
+    sh = arm.matrix_world @ up.head
+    reach = ((arm.matrix_world @ up.tail) - sh).length + ((arm.matrix_world @ fa.tail) - (arm.matrix_world @ fa.head)).length
+    budget = reach * 0.98
+    fwd = (root.matrix_world.to_3x3() @ Vector((0, -1, 0))).normalized()
+    lat = (root.matrix_world.to_3x3() @ Vector((1 if side == "L" else -1, 0, 0))).normalized()
+    z = table_h + POSE["wrist"][2]
+    natural = _on_table(sh + fwd * 0.32 + lat * 0.05, tag); natural.z = z
+    if (natural - sh).length <= budget:
+        aim = natural
+    else:
+        aim = None; best = 1e9
+        for ix in range(-8, 9):
+            for iy in range(-5, 6):
+                p = _on_table(Vector((ix * 0.08, iy * 0.06, z)), tag)
+                if (p - sh).length <= budget and (p - natural).length < best:
+                    best = (p - natural).length; aim = p
+        if aim is None:
+            delta = natural - sh
+            aim = sh + delta.normalized() * budget; aim.z = z
+    print(f"HAND {tag} {side} dist={(aim - sh).length:.3f} budget={budget:.3f} at=({aim.x:.2f},{aim.y:.2f})")
+    return root.matrix_world.inverted() @ aim
+
+def build(TY, TZ, layout, table_h, M=None):
+    import build_set
+    set_coll(coll("Characters"))
+    out = {}
+    for tag, cfg in CFG.items():
+        L = layout[tag]
+        root = bpy.data.objects.new(f"{tag}_Root", None); link(root); root.empty_display_size = 0.25
+        root.location = L["loc"]; root.rotation_euler = (0, 0, math.radians(L["rot"]))
+        for p in PROPS: root[p] = 0.0
+        bpy.context.view_layer.update()
+        S = seat_height((L["loc"][0] - math.sin(math.radians(L["rot"])) * 0.17, L["loc"][1] + math.cos(math.radians(L["rot"])) * 0.17))
+        print("SEAT", tag, S)
+        arm, body = import_char(tag, cfg)
+        arm.parent = root
+        fps = bpy.context.scene.render.fps
+        seated = make_idle(arm, tag, fps, cfg["phase"]) is not None and "seated" in cfg["file"]
+        if not seated and arm.animation_data: arm.animation_data_clear()
+        for pb in arm.pose.bones:
+            if not seated: pb.rotation_mode = 'XYZ'
+        if seated:
+            bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+            RI = root.matrix_world.inverted()
+            hips = RI @ (arm.matrix_world @ arm.pose.bones["Hips"].head)
+            feet = min((RI @ (arm.matrix_world @ arm.pose.bones[b].tail)).z for b in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"))
+            arm.location = arm.location + Vector((-hips.x, POSE["back"] - hips.y, 0.03 - feet))   # centre on the chair; soles are planted afterwards
+            bpy.context.view_layer.update()
+            _fit_chair(tag, arm, body)          # Hez's pelvis hangs lower on the bone than Jotha's — a fixed hip offset sinks him
+            _plant_feet(tag, root, arm, body)
+        else:
+            hipj = arm.data.bones["LeftUpLeg"].head_local.z * arm.scale.z
+            arm.location = (0, POSE["back"], S + POSE["hip_above_seat"] - hipj)
+            arm.pose.bones["Spine02"].rotation_euler.x = math.radians(POSE["lean"])
+            arm.pose.bones["neck"].rotation_euler.x = math.radians(-POSE["lean"] * 0.5)
+            arm.pose.bones["Head"].rotation_euler.x = math.radians(-POSE["lean"] * 0.4)
+        for side, sx in (("L", 1), ("R", -1)):
+            B = "Left" if side == "L" else "Right"
+            w = POSE["wrist"]
+            hand = _hand_local(tag, root, arm, side, B, table_h) if seated else (sx * w[0], w[1], table_h + w[2])
+            wt = empty(f"{tag}_Wrist{side}", hand, root)
+            ep = POSE["elbow_pole"]; pole = empty(f"{tag}_ElbowPole{side}", (sx * ep[0], ep[1], ep[2]), root)
+            ik(arm, f"{B}ForeArm", wt, pole, 2, POSE["arm_pole_angle"])
+            aim = empty(f"{tag}_HandAim{side}", (0, -0.25, -0.03), wt)
+            dt = arm.pose.bones[f"{B}Hand"].constraints.new('DAMPED_TRACK'); dt.target = aim; dt.track_axis = 'TRACK_Y'
+            if not seated:      # seated soles are planted by _plant_feet
+                f = POSE["foot"]; ft = empty(f"{tag}_Foot{side}", (sx * f[0], f[1], f[2]), root)
+                kp = POSE["knee_pole"]; kpo = empty(f"{tag}_KneePole{side}", (sx * kp[0], kp[1], kp[2]), root)
+                ik(arm, f"{B}Leg", ft, kpo, 2, POSE["leg_pole_angle"])
+        bpy.context.view_layer.update()
+        # pipeline reference empties, bone-parented
+        mw = arm.matrix_world
+        hb = arm.pose.bones["Head"]; head_c = mw @ (hb.head + (hb.tail - hb.head) * 0.45)
+        fwd = (root.matrix_world.to_3x3().normalized() @ Vector((0, -1, 0))).normalized()
+        refs = {"HeadPiv": ("Head", head_c), "NeckPiv": ("neck", mw @ arm.pose.bones["neck"].head),
+                "Spine": ("Spine01", mw @ arm.pose.bones["Spine01"].head), "Hips": ("Hips", mw @ arm.pose.bones["Hips"].head),
+                "MouthPiv": ("Head", head_c + fwd * 0.12 + Vector((0, 0, -0.07)))}
+        for k, (b, pos) in refs.items(): bone_child(f"{tag}_{k}", arm, b, pos)
+        out[tag] = dict(root=root, arm=arm, body=body)
+    try:
+        import meshy_face
+        for tag, R in out.items(): meshy_face.add(tag, R["root"], R["arm"], R["body"])
+    except ImportError:
+        print("meshy_face missing - no face rig")
+    bpy.context.view_layer.update()
+    if M is not None:
+        for tag, sgn in (("Jotha", -1), ("Hez", 1)):
+            R = out[tag]; mw = bpy.data.objects[f"{tag}_MouthPiv"].matrix_world.translation.copy()
+            fwd = (R["root"].matrix_world.to_3x3().normalized() @ Vector((0, -1, 0))).normalized()
+            build_set.mic(M, tag + "Mic", Vector((sgn * 0.12, TY + 0.2, TZ)), mw + fwd * 0.2 + Vector((0, 0, -0.2)), mw + Vector((0, 0, -0.03)))
+    set_coll(None)
+    return out

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Cross-platform (Windows/macOS/Linux) version of run_episode.sh.
+
+  python scripts/run_episode.py JOTHA.wav HEZ.wav renders/ep01.mp4 --blender "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe"
+      [--res 1920x1080] [--samples 16] [--jobs 1] [--chunk 1440] [--seed 7] [--fps 24] [--max-seconds 0]
+
+Needs: Python 3 with numpy, ffmpeg on PATH, Blender 4.2. On a GPU machine use --jobs 1 (Eevee already
+saturates the GPU); on a CPU-only Linux box use --jobs 4 (runs under xvfb-run automatically)."""
+import argparse, os, subprocess, sys, time, shutil
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+ap = argparse.ArgumentParser()
+ap.add_argument("jotha"); ap.add_argument("hez"); ap.add_argument("out")
+ap.add_argument("--blender", default=os.environ.get("BLENDER") or shutil.which("blender") or os.path.join(ROOT, "tools", "blender", "blender"))
+ap.add_argument("--res", default="1920x1080"); ap.add_argument("--samples", type=int, default=16)
+ap.add_argument("--jobs", type=int, default=1); ap.add_argument("--chunk", type=int, default=1440)
+ap.add_argument("--seed", type=int, default=7); ap.add_argument("--fps", type=int, default=24)
+ap.add_argument("--max-seconds", type=float, default=0); ap.add_argument("--rebuild", action="store_true")
+a = ap.parse_args()
+os.chdir(ROOT)
+name = os.path.splitext(os.path.basename(a.out))[0]; work = os.path.join("work", name); os.makedirs(os.path.join(work, "chunks"), exist_ok=True)
+def blender(args):
+    cmd = [a.blender, "-b", "--factory-startup"] + args
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
+    return cmd
+t0 = time.time()
+if a.rebuild or not os.path.exists("scene/caplanthe.blend"):
+    subprocess.run(blender(["--python", "scripts/build_scene.py"]), check=True)
+subprocess.run([sys.executable, "scripts/analyze_audio.py", "--jotha", a.jotha, "--hez", a.hez, "--out", work, "--fps", str(a.fps),
+                "--seed", str(a.seed), "--max-seconds", str(a.max_seconds)], check=True)
+import numpy as np
+n = int(np.load(os.path.join(work, "perf.npz"))["n"])
+chunks = []; procs = []
+for s in range(0, n, a.chunk):
+    e = min(n, s + a.chunk); c = os.path.abspath(os.path.join(work, "chunks", f"c{s:06d}.mp4")); chunks.append(c)
+    if os.path.exists(c) and os.path.getsize(c) > 0: continue
+    procs.append((s, e, c))
+running = []
+while procs or running:
+    while procs and len(running) < a.jobs:
+        s, e, c = procs.pop(0)
+        log = open(c + ".log", "w")
+        p = subprocess.Popen(blender(["scene/caplanthe.blend", "--python", "scripts/render_chunk.py", "--", "--perf", os.path.join(work, "perf.npz"),
+                                      "--start", str(s), "--end", str(e), "--out", c + ".tmp.mp4", "--samples", str(a.samples), "--res", a.res]),
+                             stdout=log, stderr=subprocess.STDOUT)
+        running.append((p, c, log)); print(f"render frames {s}-{e}")
+    time.sleep(2)
+    for item in list(running):
+        p, c, log = item
+        if p.poll() is not None:
+            log.close(); running.remove(item)
+            if p.returncode == 0: os.replace(c + ".tmp.mp4", c); print("done", os.path.basename(c))
+            else: sys.exit(f"chunk failed, see {c}.log")
+t1 = time.time()
+with open(os.path.join(work, "chunks.txt"), "w") as f:
+    for c in chunks: f.write("file '" + c.replace("\\", "/") + "'\n")
+W, H = a.res.split("x")
+subprocess.run([sys.executable, "scripts/make_overlay.py", os.path.join(work, "overlay.png"), a.res], check=True)
+os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "chunks.txt"), "-i", a.jotha, "-i", a.hez,
+                "-i", os.path.join(work, "overlay.png"), "-filter_complex",
+                f"[0:v]scale={W}:{H}:flags=lanczos[v0];[v0][3:v]overlay=0:0[v];[1:a][2:a]amix=inputs=2:normalize=0,alimiter=limit=0.95[a]",
+                "-map", "[v]", "-map", "[a]", "-t", str(n / a.fps), "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", a.out], check=True)
+print(f"DONE {a.out}: {n} frames ({n / a.fps:.1f}s video), render {t1 - t0:.0f}s = {(t1 - t0) / (n / a.fps / 60):.0f}s per video-minute")
