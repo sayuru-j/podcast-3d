@@ -1,7 +1,7 @@
 #!/bin/bash
 # CapLanthe 3D pipeline: two per-speaker audio tracks in -> finished podcast video out.
 #   scripts/run_episode.sh JOTHA.wav HEZ.wav OUT.mp4 [options via env]
-# Env knobs: RES=1280x720  SAMPLES=8  JOBS=4  CHUNK=120 (frames)  SEED=7  FPS=24  UPSCALE=1920x1080  MAXSEC=0  WORK=work/<name>
+# Env knobs: REBUILD=1 (force scene rebuild)  RES=1280x720  SAMPLES=8  JOBS=4  CHUNK=120 (frames)  SEED=7  FPS=24  UPSCALE=1920x1080  MAXSEC=0  WORK=work/<name>
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"; cd "$DIR"
 J="$1"; H="$2"; OUT="$3"
@@ -9,8 +9,9 @@ RES="${RES:-1280x720}"; SAMPLES="${SAMPLES:-8}"; JOBS="${JOBS:-4}"; CHUNK="${CHU
 UPSCALE="${UPSCALE:-1920x1080}"; MAXSEC="${MAXSEC:-0}"
 NAME="$(basename "${OUT%.*}")"; WORK="${WORK:-work/$NAME}"; mkdir -p "$WORK/chunks"
 T0=$(date +%s)
-# 1) scene (deterministic; rebuilt only if missing)
-[ -f scene/caplanthe.blend ] || ./scripts/blender.sh --python scripts/build_scene.py >/dev/null
+# 1) scene (deterministic): rebuilt when missing, older than any build script/asset, or REBUILD=1 (see scene_stale.py)
+if [ "${REBUILD:-0}" = "1" ]; then WHY="forced (REBUILD=1)"; else WHY="$(python3 scripts/scene_stale.py || true)"; fi
+if [ -n "$WHY" ]; then echo "rebuilding scene/caplanthe.blend: $WHY"; ./scripts/blender.sh --python scripts/build_scene.py >/dev/null; fi
 # 2) audio -> lip sync, idle motion, gestures, camera edit
 python3 scripts/analyze_audio.py --jotha "$J" --hez "$H" --out "$WORK" --fps "$FPS" --seed "$SEED" --max-seconds "$MAXSEC" | tee "$WORK/analyze.log"
 N=$(python3 -c "import numpy as np;print(int(np.load('$WORK/perf.npz')['n']))")

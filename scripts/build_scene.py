@@ -66,6 +66,7 @@ def main(argv):
     for o in list(bpy.data.objects): bpy.data.objects.remove(o)
     import build_studio
     M, TY, TZ = build_studio.build()
+    s.render.fps = 24; s.render.fps_base = 1.0   # before the Meshy FBX import, so the sit-idle is retimed to 24 fps (not the FBX's 60)
     import build_characters
     if os.environ.get("CAPLANTHE_CHARS", "meshy") == "meshy":      # Jotha's Meshy AI models (procedural rig = fallback)
         import build_meshy; build_meshy.build(TY, TZ, build_studio.LAYOUT, build_studio.TABLE_H, M)
@@ -86,6 +87,9 @@ def main(argv):
     except Exception as e: print("pack/relative failed:", e)
     os.makedirs(os.path.join(ROOT, "scene"), exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(ROOT, "scene", "caplanthe.blend"))
+    try:
+        import scene_stale; scene_stale.write_stamp()     # lets run_episode skip the rebuild until an input changes
+    except Exception as e: print("stamp failed:", e)
     if "--still" in argv:
         out = argv[argv.index("--still") + 1]
         if "--cam" in argv: s.camera = bpy.data.objects[argv[argv.index("--cam") + 1]]

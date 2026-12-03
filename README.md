@@ -25,7 +25,7 @@ scripts/
   char_preview.py       quick portrait renders of the characters
   make_overlay.py       CAPLANTHE wordmark PNG
   fetch_assets.py / make_textures.py   (re)create assets/
-scene/caplanthe.blend   built scene (rebuild any time with build_scene.py)
+scene/caplanthe.blend   built scene (run_episode auto-rebuilds it when scripts/assets change; still showing armchairs after a pull -> delete it)
 renders/                outputs
 ```
 

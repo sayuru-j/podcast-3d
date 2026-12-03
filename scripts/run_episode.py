@@ -2,7 +2,10 @@
 """Cross-platform (Windows/macOS/Linux) version of run_episode.sh.
 
   python scripts/run_episode.py JOTHA.wav HEZ.wav renders/ep01.mp4 --blender "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe"
-      [--res 1920x1080] [--samples 16] [--jobs 1] [--chunk 1440] [--seed 7] [--fps 24] [--max-seconds 0]
+      [--res 1920x1080] [--samples 16] [--jobs 1] [--chunk 1440] [--seed 7] [--fps 24] [--max-seconds 0] [--rebuild]
+
+The scene is rebuilt automatically when scene/caplanthe.blend is missing or older than its build scripts/assets
+(see scene_stale.py); --rebuild forces it.
 
 Needs: Python 3 with numpy, ffmpeg on PATH, Blender 4.2. On a GPU machine use --jobs 1 (Eevee already
 saturates the GPU); on a CPU-only Linux box use --jobs 4 (runs under xvfb-run automatically)."""
@@ -24,7 +27,10 @@ def blender(args):
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
     return cmd
 t0 = time.time()
-if a.rebuild or not os.path.exists("scene/caplanthe.blend"):
+sys.path.insert(0, os.path.join(ROOT, "scripts")); import scene_stale
+why = "--rebuild" if a.rebuild else scene_stale.stale_reason()      # missing / build inputs newer / stamp mismatch
+if why:
+    print("rebuilding scene/caplanthe.blend:", why, flush=True)
     subprocess.run(blender(["--python", "scripts/build_scene.py"]), check=True)
 subprocess.run([sys.executable, "scripts/analyze_audio.py", "--jotha", a.jotha, "--hez", a.hez, "--out", work, "--fps", str(a.fps),
                 "--seed", str(a.seed), "--max-seconds", str(a.max_seconds)], check=True)

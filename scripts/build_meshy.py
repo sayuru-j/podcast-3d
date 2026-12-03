@@ -21,8 +21,14 @@ CFG = {
     "Jotha": dict(file=_sit("jotha_sit") or "jotha.fbx", base_fix=None, phase=0.0),
     "Hez": dict(file=_sit("hez_sit") or "hez.fbx", base_fix="seated/hez_sit/baseColor_label_fixed.png", phase=1.3),
 }
-IDLE_SEGMENTS = ((541, 641), (1, 81))   # upright part of the 60 fps clip (frames 120-480 are a deep forward lean)
-SRC_FPS = 60.0
+# Upright part of the 60 fps Mixamo 'Chair Sit Idle' clip: it starts upright, leans deep forward (src ~90-530) and
+# comes back; 641 == 1 (the clip loops), so src 575..641 -> 1..61 is ONE continuous upright range.  The old
+# ((541,641),(1,81)) join closed the loop from src 80 (already leaning in) back to src 541 (still coming out):
+# a ~20 deg one-frame pop on Hips/Spine/neck/Head every loop (Hez at Blender frame 101->102, Jotha 179->180).
+IDLE_RANGE = (575, 61)      # src start (before the wrap) .. src end (after the wrap)
+IDLE_XFADE = 24             # src frames crossfaded into the frames just before IDLE_RANGE[0] -> seamless loop close
+IDLE_SPEED = float(os.environ.get("CAPLANTHE_IDLE_SPEED", "0.5"))   # 1 = real time; 0.5 = calmer, ~4.2 s loop (101 frames @ 24 fps)
+SRC_FPS = 60.0; SRC_END = 641
 # seated pose (root space: character faces -Y, its left is +X)
 POSE = dict(reach=0.68, hand_fwd=0.18, hand_lat=0.10, shoulder_drop=18.0, back=0.13, hip_above_seat=0.04, hip_above_seat_sit=0.1, max_butt=0.50, lean=22, wrist=(0.19, -0.37, 0.035), elbow_pole=(0.55, 0.25, 0.55),
             foot=(0.13, -0.36, 0.09), knee_pole=(0.13, -1.2, 0.9), arm_pole_angle=-90, leg_pole_angle=-90)
@@ -79,33 +85,60 @@ def import_char(tag, cfg):
                     n.image = bpy.data.images.load(os.path.join(MESHY, cfg["base_fix"])); n.image.name = f"{tag}_baseColor_fixed"
     return arm, body
 
+def _src_time(u):
+    """Continuous loop parameter u (src frames from IDLE_RANGE[0]) -> src frame, wrapping SRC_END -> 1."""
+    a0 = IDLE_RANGE[0]; t = a0 + u
+    return t - (SRC_END - 1) if t >= SRC_END else t
+
 def make_idle(arm, tag, fps, phase_s):
-    """Rebuild the sit-idle take as a retimed, seamless loop of its upright segment and put it on an NLA track
-    (cycled), so render_chunk's head nods can COMBINE on top as the active action."""
+    """Rebuild the sit-idle take as a seamless loop of its single continuous upright range, resampled at every scene
+    frame and put on an NLA track (cycled), so render_chunk's head nods/look-at can COMBINE on top as the active action.
+    Loop close: the last IDLE_XFADE src frames blend (smoothstep) into the src frames just before the start, so the
+    final key equals the first; quaternion signs are kept continuous per bone (no q/-q flips)."""
     ad = arm.animation_data; src = ad.action if ad else None
     if src is None: return None
-    act = bpy.data.actions.new(f"{tag}_SitIdle"); sc = fps / SRC_FPS
-    seg_len = sum(b - a for a, b in IDLE_SEGMENTS)
+    act = bpy.data.actions.new(f"{tag}_SitIdle")
+    L = (SRC_END - IDLE_RANGE[0]) + (IDLE_RANGE[1] - 1)            # loop length in src frames
+    step = SRC_FPS / fps * IDLE_SPEED                              # src frames per scene frame
+    n = max(2, int(round(L / step))); step = L / n                 # whole number of scene frames per loop
+    K = IDLE_XFADE
+    def sample(fc, u):
+        v = fc.evaluate(_src_time(u))
+        if u > L - K:                                              # crossfade into the pre-start frames
+            x = (u - (L - K)) / K; w = x * x * (3 - 2 * x)
+            v = (1 - w) * v + w * fc.evaluate(IDLE_RANGE[0] - (L - u))
+        return v
+    groups = {}
     for fc in src.fcurves:
-        if not fc.data_path.startswith("pose.bones"): continue          # drop object-level transforms
-        nf = act.fcurves.new(fc.data_path, index=fc.array_index, action_group=fc.group.name if fc.group else "")
-        t0 = 0; pts = []
-        for a, b in IDLE_SEGMENTS:
-            for f in range(a, b):
-                pts.append(((t0 + f - a) * sc, fc.evaluate(f)))
-            t0 += b - a
-        pts.append((seg_len * sc, fc.evaluate(IDLE_SEGMENTS[0][0])))   # close the loop
-        nf.keyframe_points.add(len(pts))
-        for kp, (t, v) in zip(nf.keyframe_points, pts): kp.co = (t, v); kp.interpolation = 'LINEAR'
-        nf.modifiers.new('CYCLES')
+        if not fc.data_path.startswith("pose.bones"): continue        # drop object-level transforms
+        groups.setdefault(fc.data_path, {})[fc.array_index] = fc
+    for path, comps in groups.items():
+        idx = sorted(comps)
+        vals = [[sample(comps[i], j * step) for i in idx] for j in range(n)]
+        vals.append(list(vals[0]))                                     # closing key == first key
+        if path.endswith("rotation_quaternion") and len(idx) == 4:
+            for j in range(1, len(vals)):                              # sign continuity
+                if sum(p * q for p, q in zip(vals[j - 1], vals[j])) < 0: vals[j] = [-x for x in vals[j]]
+            if sum(p * q for p, q in zip(vals[-2], vals[0])) < 0: print("IDLE warn: loop-close sign", tag, path)
+            vals[-1] = list(vals[0])
+        grp = comps[idx[0]].group.name if comps[idx[0]].group else ""
+        for k, i in enumerate(idx):
+            nf = act.fcurves.new(path, index=i, action_group=grp)
+            nf.keyframe_points.add(n + 1)
+            co = []
+            for j in range(n + 1): co += [float(j), vals[j][k]]
+            nf.keyframe_points.foreach_set("co", co)
+            nf.keyframe_points.foreach_set("interpolation", [1] * (n + 1))   # LINEAR
+            nf.modifiers.new('CYCLES'); nf.update()
     ad.action = None
     tr = ad.nla_tracks.new(); tr.name = "SitIdle"
-    off = phase_s * fps
-    st = tr.strips.new("SitIdle", -int(seg_len * sc * 2), act)
+    off = (phase_s * fps) % n
+    st = tr.strips.new("SitIdle", -n * 4, act)
     st.action_frame_start = off; st.action_frame_end = off + 400000; st.frame_end = st.frame_start + 400000
     st.blend_type = 'REPLACE'; st.extrapolation = 'HOLD'
     ad.action_blend_type = 'COMBINE'        # active action (head nods/turns from render_chunk) is layered on top
     bpy.data.actions.remove(src)
+    print(f"IDLE {tag}: src {IDLE_RANGE[0]}..{SRC_END}->1..{IDLE_RANGE[1]} ({L} src fr), {n} scene fr/loop @ {fps} fps, speed {IDLE_SPEED}, phase {off:.1f}")
     return act
 
 def ik(arm, bone, target, pole, chain, pole_angle):
@@ -304,9 +337,10 @@ def build(TY, TZ, layout, table_h, M=None):
             _cb = 0.24
         S = seat_height((L["loc"][0] - math.sin(math.radians(L["rot"])) * _cb, L["loc"][1] + math.cos(math.radians(L["rot"])) * _cb))
         print("SEAT", tag, S)
+        fps = bpy.context.scene.render.fps     # read BEFORE the FBX import: the importer switches the scene to the file's 60 fps
         arm, body = import_char(tag, cfg)
+        bpy.context.scene.render.fps = fps; bpy.context.scene.render.fps_base = 1.0
         arm.parent = root
-        fps = bpy.context.scene.render.fps
         seated = make_idle(arm, tag, fps, cfg["phase"]) is not None and "seated" in cfg["file"]
         if not seated and arm.animation_data: arm.animation_data_clear()
         for pb in arm.pose.bones:

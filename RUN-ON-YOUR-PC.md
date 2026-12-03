@@ -22,6 +22,9 @@ JOBS=1 SAMPLES=32 RES=1920x1080 ./scripts/run_episode.sh samples/jotha-track.wav
 - Open `scene/caplanthe.blend` in Blender to look around the set/characters.
 
 ## Rebuild the scene from scripts (optional)
+`run_episode.sh` / `run_episode.py` now rebuild `scene/caplanthe.blend` automatically when it is missing, older than any build
+script/asset, or has no matching build stamp (`scripts/scene_stale.py`); force with `REBUILD=1` (sh) or `--rebuild` (py).
+After a pull, if you still see the old red armchairs, just delete `scene/caplanthe.blend` (never commit the .blend / .stamp).
 ```bash
 rm scene/caplanthe.blend && ./scripts/blender.sh --python scripts/build_scene.py
 ```
@@ -37,8 +40,9 @@ rm scene/caplanthe.blend && ./scripts/blender.sh --python scripts/build_scene.py
   chairs follow it in `build_props_lowpoly.build()` (procedural low-poly tripod chair `tripod_chair()`, seat centre
   `CHAIR_BACK`=0.15 m behind the host root, same rotation; `CAPLANTHE_CHAIR=armchair` brings back the old boxy armchair); characters in
   `build_meshy.build()` (seat height ray-cast, feet put on the floor, chair height scaled to the take, hand IK targets
-  `<Tag>_WristL/R` on the table, `POSE` dict for offsets). Sit-idle loop: `build_meshy.make_idle()` (upright part of the
-  Mixamo clip, retimed 60->24 fps, cycled on an NLA track, Hez phase-offset 1.3 s).
+  `<Tag>_WristL/R` on the table, `POSE` dict for offsets). Sit-idle loop: `build_meshy.make_idle()` (one continuous upright
+  range of the Mixamo clip, src 575..641->1..61, crossfaded at the loop close, sampled every 24 fps frame at
+  `CAPLANTHE_IDLE_SPEED`=0.5 (~4.2 s loop), cycled on an NLA track, Hez phase-offset 1.3 s).
 - Face: `scripts/meshy_face.py` (auto-detects eyes/mouth from the texture, adds Half/Open/O/Wide/Smile/BrowUp/BrowFrown
   shape keys + mouth cavity + blink lids, driven by `<Tag>_Root` props). Lip sync/blink/head nods come from render_chunk.py.
 - Look-at: `scripts/gaze.py`. analyze_audio.py writes a seeded `<Host>.look` channel (same `--seed` as the camera

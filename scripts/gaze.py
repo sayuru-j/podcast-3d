@@ -2,7 +2,7 @@
 
 look_schedule() is pure numpy (used by analyze_audio.py -> perf.npz channel '<Host>.look', and as a fallback
 by render_chunk.py for older perf files).  1.0 = turned to the co-host's face, 0.0 = camera/forward (as before).
-Holds last 2-5 s (co-host) / 2.5-5.5 s (camera), with ~0.5 s eased head turns, never per-frame jitter.
+Holds last 2-5 s (co-host) / 2.5-5.5 s (camera), with ~0.8 s eased head turns (peak ~6 deg/frame at 24 fps), never per-frame jitter.
 The listener looks at the talker more often (~65 % of decisions), the talker less (~35 %); same seed -> same episode.
 
 look_quats() (Blender side) turns that 0..1 channel into per-bone quaternions for the Meshy rig: the yaw needed
@@ -15,7 +15,7 @@ import numpy as np
 SPLIT = (("Spine02", 0.20), ("neck", 0.30), ("Head", 0.45))
 PITCH_SPLIT = (("neck", 0.4), ("Head", 0.6))
 
-def look_schedule(sp_self, sp_other, fps, seed, host_index, ease_s=0.5):
+def look_schedule(sp_self, sp_other, fps, seed, host_index, ease_s=0.8):
     n = len(sp_self); r = random.Random(seed * 131 + 17 + host_index)
     sp_self = np.asarray(sp_self, bool); sp_other = np.asarray(sp_other, bool)
     step = np.zeros(n, np.float32); f = int(r.uniform(0.5, 2.5) * fps); state = 0
