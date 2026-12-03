@@ -81,8 +81,10 @@ def bump(n, centers, width, shape="hann"):
 # --------------------------------------------------------------------------- director
 CAMS = ["CamWide", "CamTwo", "CamCU_Jotha", "CamCU_Hez", "CamMCU_Jotha", "CamMCU_Hez", "CamOTS_Jotha", "CamOTS_Hez", "CamTable"]
 
-def direct(speaking, level, fps, seed, min_shot=1.6, max_shot=7.0):
-    """Automatic multi-camera edit. speaking: dict host-> bool array. Returns list of shots."""
+def direct(speaking, level, fps, seed, min_shot=4.0, max_shot=12.0):
+    """Podcast multi-camera edit. speaking: dict host-> bool array. Returns list of shots.
+    Locked-off cameras, a two-shot as the base, medium shots of whoever holds the floor, and a listener
+    reaction now and then. No push-ins, drifts, punch-ins, over-the-shoulder or table-angle shots."""
     r = random.Random(seed); n = len(level["Jotha"])
     who = np.full(n, "", object)
     for i in range(n):
@@ -99,48 +101,42 @@ def direct(speaking, level, fps, seed, min_shot=1.6, max_shot=7.0):
         elif sj < w * 0.1 and sh < w * 0.1: cur = "none"
         holder.append(cur)
     shots = []; t = 0; mn, mx = int(min_shot * fps), int(max_shot * fps)
-    first = int(min(3.0 * fps, n)); shots.append(dict(cam="CamWide", start=0, end=first, move="push", subject="both")); t = first
-    last_cam = "CamWide"; streak = {}; react_next = False
+    first = int(min(4.0 * fps, n)); shots.append(dict(cam="CamTwo", start=0, end=first, move="static", subject="both", holder="none")); t = first
+    last_cam = "CamTwo"; streak = {}; react_next = False
     while t < n:
         h = holder[t]
         e = t
         while e < n and holder[e] == h: e += 1
         length = e - t
         other = {"Jotha": "Hez", "Hez": "Jotha"}.get(h)
-        if length < mn and len(shots) > 1:          # tail of a turn too short for its own shot: hold the previous one
+        if length < mn and len(shots) > 1 and (e - shots[-1]["start"]) <= mx:   # short turn: hold the previous shot, up to the max length
             shots[-1]["end"] = e; t = e; continue
         if h in ("Jotha", "Hez") and react_next:
-            # reaction cut: the listener's close-up / over-the-shoulder for 1.2-2 s
-            cam = r.choice([f"CamCU_{other}", f"CamMCU_{other}"]); dur = int(r.uniform(1.2, 2.0) * fps); subj = other; react_next = False
+            # reaction: the listener, nodding, for 2-3.5 s while the other host is still talking
+            cam = f"CamMCU_{other}"; dur = int(r.uniform(2.0, 3.5) * fps); subj = other; react_next = False
         elif h in ("Jotha", "Hez"):
-            opts = [(f"CamCU_{h}", 0.4), (f"CamMCU_{h}", 0.2), (f"CamOTS_{h}", 0.25), ("CamTwo", 0.15)]
+            # whoever holds the floor: a medium shot most of the time, a two-shot to share the table, a tight close-up now and then
+            opts = [(f"CamMCU_{h}", 0.6), ("CamTwo", 0.3), (f"CamCU_{h}", 0.1)]
             opts = [(c, p) for c, p in opts if c != last_cam]
             cam = r.choices([c for c, _ in opts], [p for _, p in opts])[0]
             dur = min(length, mx); subj = h if cam != "CamTwo" else "both"
-            if length > 3.2 * fps and r.random() < 0.7:          # leave room for a reaction shot mid-turn
+            if length > 7 * fps and r.random() < 0.7:            # a long turn gets a listener reaction in the middle
                 dur = int(length * r.uniform(0.45, 0.6)); react_next = True
         else:
-            cam = r.choices(["CamTwo", "CamWide", "CamTable"], [0.5, 0.3, 0.2])[0]; dur = length; subj = "both"
-            if cam == last_cam: cam = "CamTwo" if cam != "CamTwo" else "CamWide"
+            # nobody clearly talking (overlap, pause): the two-shot, or the wide as a reset
+            opts = [("CamTwo", 0.8), ("CamWide", 0.2)]
+            opts = [(c, p) for c, p in opts if c != last_cam]
+            cam = r.choices([c for c, _ in opts], [p for _, p in opts])[0]; dur = length; subj = "both"
         dur = max(dur, mn); end = min(n, t + dur)
         if end < n and holder[end - 1] != holder[min(n - 1, end)]: end = min(n, end + 3)   # editors cut a beat late
-        move = r.choice(["push", "push", "static", "drift"]) if (end - t) > 2.5 * fps else r.choice(["static", "drift"])
+        move = "static"                                                  # locked-off tripods, as in a studio
         shots.append(dict(cam=cam, start=t, end=end, move=move, subject=subj, holder=h))
         last_cam = cam; t = end
     # merge too-short tail
     if len(shots) > 1 and shots[-1]["end"] - shots[-1]["start"] < mn:
         shots[-2]["end"] = shots[-1]["end"]; shots.pop()
-    # punch-ins on loud spikes of the shot's subject
-    for s in shots:
-        s["punch"] = []
-        subj = s["subject"]
-        if subj not in ("Jotha", "Hez"): continue
-        lv = level[subj][s["start"]:s["end"]]
-        if len(lv) < fps: continue
-        thr = max(0.93, float(np.percentile(level[subj], 98)))
-        idx = np.where(lv > thr)[0]
-        if len(idx) and (s["end"] - s["start"]) > 2 * fps and r.random() < 0.5 and s["cam"] != "CamWide":
-            s["punch"] = [int(s["start"] + idx[0])]
+    # no punch-ins: a podcast cut stays at one focal length
+    for s in shots: s["punch"] = []
     return shots, holder
 
 # --------------------------------------------------------------------------- performance channels
