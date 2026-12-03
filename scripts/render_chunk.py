@@ -13,6 +13,7 @@ argv = sys.argv[sys.argv.index("--") + 1:]
 def arg(k, d=None, t=str):
     return t(argv[argv.index(k) + 1]) if k in argv else d
 PERF = arg("--perf"); START = arg("--start", 0, int); END = arg("--end", None, int)
+PODCAST_FSTOP = 8.0    # director camera f-stop: deep focus, no bokeh
 OUT = arg("--out"); SAMPLES = arg("--samples", 16, int); PCT = arg("--percent", 100, int); STILL = arg("--still")
 D = np.load(PERF, allow_pickle=False); FPS = int(D["fps"]); N = int(D["n"]); CAMS = [str(c) for c in D["cams"]]
 END = min(N, END if END is not None else N)
@@ -40,6 +41,20 @@ bpy.context.view_layer.update()
 heads = {t: ob(f"{t}_HeadPiv").matrix_world.translation.copy() for t in ("Jotha", "Hez")}
 cam_objs = [ob(c) for c in CAMS]
 
+# ------------------------------------------------------------ over-the-shoulder seating (in memory only)
+# build_scene puts CamOTS_<subject> about 22 cm behind the listener's head, so the listener's head fills the
+# frame. Re-seat it here instead (the scene file stays as built): shoulder height, about 0.95 m behind the
+# listener and 0.35 m toward the subject, so the listener's head sits outside the 45 mm frame.
+def seat_ots(cam, subj, listen):
+    hl, hs = heads[listen], heads[subj]
+    back = -(ob(f"{listen}_Root").matrix_world.to_3x3() @ Vector((0, -1, 0))); back.z = 0; back.normalize()
+    toward = Vector((hs.x - hl.x, hs.y - hl.y, 0)).normalized()
+    cam.location = Vector((hl.x, hl.y, hl.z + 0.25)) + back * 0.95 + toward * 0.35   # above the desk plant
+    cam["target"] = list(hs + Vector((0, 0, -0.2)))
+for t in ("Jotha", "Hez"):
+    seat_ots(ob(f"CamOTS_{t}"), t, "Hez" if t == "Jotha" else "Jotha")
+bpy.context.view_layer.update()
+
 # ------------------------------------------------------------ director camera
 dc = bpy.data.objects.get("DirectorCam")
 if dc is None:
@@ -58,14 +73,12 @@ for i in range(n):
     if mv[i] == 1: loc = base + (tgt - base) * (0.10 * e)                       # slow push-in
     elif mv[i] == 2: loc = base + right * (0.12 * (e - 0.5))                     # lateral drift
     sid = int(shot[i]); ph = sid * 1.37
-    look = tgt + right * 0.01 * hnoise(t[i], 0.9, ph) + Vector((0, 0, 0.006 * hnoise(t[i], 0.7, ph + 2)))   # handheld float
-    lens = c.data.lens * (1.0 + 0.22 * pun[i])
-    if pun[i] > 0 and (i == 0 or pun[i - 1] == 0 or (i >= 1 and fr[i] - fr[max(0, i - 3)] <= 3 and pun[max(0, i - 3)] == 0)):
-        look = look + Vector((0, 0, 0.012))                                     # punch-in kick
+    look = tgt.copy()                                                        # locked-off: no handheld float
+    lens = c.data.lens    # no punch-in here: the snap zoom and camera kick read as shake (old plans still carry them)
     q = (look - loc).to_track_quat('-Z', 'Y').to_euler()
     LOC[i] = loc; ROT[i] = (q.x, q.y, q.z); LENS[i] = lens
     focus = heads[subj] if subj in heads else tgt
-    FOC[i] = (focus - loc).length; FST[i] = c.data.dof.aperture_fstop if c.data.dof.use_dof else 8.0
+    FOC[i] = (focus - loc).length; FST[i] = PODCAST_FSTOP                    # deep focus: both hosts and the desk stay sharp
 # unwrap euler angles to avoid flips
 ROT = np.unwrap(ROT, axis=0)
 for k in range(3): fcurve(dc, "location", k, LOC[:, k], 'LINEAR'); fcurve(dc, "rotation_euler", k, ROT[:, k], 'LINEAR')
