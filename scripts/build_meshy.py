@@ -24,7 +24,7 @@ CFG = {
 IDLE_SEGMENTS = ((541, 641), (1, 81))   # upright part of the 60 fps clip (frames 120-480 are a deep forward lean)
 SRC_FPS = 60.0
 # seated pose (root space: character faces -Y, its left is +X)
-POSE = dict(back=0.13, hip_above_seat=0.04, hip_above_seat_sit=0.1, lean=22, wrist=(0.19, -0.37, 0.035), elbow_pole=(0.55, 0.25, 0.55),
+POSE = dict(reach=0.68, hand_fwd=0.18, hand_lat=0.10, shoulder_drop=18.0, back=0.13, hip_above_seat=0.04, hip_above_seat_sit=0.1, max_butt=0.50, lean=22, wrist=(0.19, -0.37, 0.035), elbow_pole=(0.55, 0.25, 0.55),
             foot=(0.13, -0.36, 0.09), knee_pole=(0.13, -1.2, 0.9), arm_pole_angle=-90, leg_pole_angle=-90)
 
 def seat_height(loc):
@@ -119,8 +119,26 @@ def _deformed_verts(body):
     me = ev.to_mesh(); vs = [mw @ v.co for v in me.vertices]; ev.to_mesh_clear()
     return vs
 
-def _sole_z(verts, arm, B):
-    """Bottom of the shoe mesh, not the toe-bone tail (that tail sits inside the shoe)."""
+_SHOE_CACHE = {}
+def _shoe_ids(body, B):
+    """Vertex indices whose strongest skin weight is this side's Foot or ToeBase bone = the shoe (cached)."""
+    key = (body.name, B)
+    if key not in _SHOE_CACHE:
+        vg = {g.index: g.name for g in body.vertex_groups}; names = {f"{B}Foot", f"{B}ToeBase"}; ids = []
+        for v in body.data.vertices:
+            if v.groups:
+                w = max(v.groups, key=lambda g: g.weight)
+                if vg.get(w.group) in names: ids.append(v.index)
+        _SHOE_CACHE[key] = ids
+    return _SHOE_CACHE[key]
+
+def _sole_z(verts, arm, B, body=None):
+    """Lowest point of the shoe mesh (skin-weighted to Foot/ToeBase) after pose + IK.  The old version took the
+    verts nearest the ankle/toe bone tails, which sit INSIDE the shoe, so the sole was never found and the shoes
+    ended up 9-12 cm under the floor."""
+    if body is not None:
+        zs = sorted(verts[i].z for i in _shoe_ids(body, B))
+        if zs: return zs[max(0, int((len(zs) - 1) * 0.01))]
     head = arm.matrix_world @ arm.pose.bones[f"{B}Foot"].head
     toe = arm.matrix_world @ arm.pose.bones[f"{B}ToeBase"].tail
     ranked = sorted(verts, key=lambda v: min((v - head).length, (v - toe).length))[:50]
@@ -160,7 +178,12 @@ def _fit_chair(tag, arm, body):
     if butt is None or not seat:
         print("CHAIRFIT", tag, "skip", butt, seat); return
     target = butt - 0.01
-    if target < seat - 0.005:
+    if os.environ.get("CAPLANTHE_CHAIR", "tripod") != "armchair" and abs(target - seat) > 0.005:
+        # tripod: the small round seat can come up to meet the pelvis too (no wide cushion to bury the thighs)
+        target = min(target, seat + 0.08)
+        ch.scale.z *= target / seat
+        print(f"CHAIRFIT {tag} butt={butt:.3f} seat={seat:.3f} -> {target:.3f} (tripod)")
+    elif target < seat - 0.005:
         ch.scale.z *= target / seat
         print(f"CHAIRFIT {tag} butt={butt:.3f} seat={seat:.3f} -> {target:.3f}")
     else:
@@ -173,7 +196,7 @@ def _plant_feet(tag, root, arm, body):
     targets = {}
     for side, B in (("L", "Left"), ("R", "Right")):
         tail = arm.matrix_world @ arm.pose.bones[f"{B}Leg"].tail
-        sole = _sole_z(verts, arm, B)
+        sole = _sole_z(verts, arm, B, body)
         target = Vector((tail.x, tail.y, tail.z - (sole - 0.004)))
         ft = empty(f"{tag}_Foot{side}", root.matrix_world.inverted() @ target, root)
         hip_w = arm.matrix_world @ arm.pose.bones[f"{B}UpLeg"].head
@@ -184,17 +207,28 @@ def _plant_feet(tag, root, arm, body):
         pole = empty(f"{tag}_KneePole{side}", root.matrix_world.inverted() @ (knee_w + kd.normalized() * 0.5), root)
         ik(arm, f"{B}Leg", ft, pole, 2, POSE["leg_pole_angle"])
         targets[side] = (ft, B)
-    # one correction: the foot bone can pitch as the shin reaches, so the sole is not exactly the ankle offset
+    # the foot bone pitches as the shin reaches, so correct a few times until each sole touches the floor (~3 mm)
+    for _ in range(4):
+        bpy.context.view_layer.update()
+        verts = _deformed_verts(body); moved = 0.0
+        for side, (ft, B) in targets.items():
+            err = _sole_z(verts, arm, B, body) - 0.003
+            if abs(err) > 0.0007: ft.location.z -= err; moved += abs(err)
+        if moved < 0.001: break
+    # hold the planted foot/toe orientation in world space: the sit-idle clip pitches the feet, which pushed the toes
+    # 2-3 cm through the floor on some frames (min-z check over the whole loop)
+    bpy.context.view_layer.update()
+    for side, (ft, B) in targets.items():
+        for bn in (f"{B}Foot", f"{B}ToeBase"):
+            pb = arm.pose.bones[bn]; e = empty(f"{tag}_{bn}_Hold", (0, 0, 0), root, 0.03)
+            e.matrix_world = arm.matrix_world @ pb.matrix; e.scale = (1, 1, 1)
+            c = pb.constraints.new('COPY_ROTATION'); c.target = e; c.target_space = 'WORLD'; c.owner_space = 'WORLD'
     bpy.context.view_layer.update()
     verts = _deformed_verts(body)
     for side, (ft, B) in targets.items():
-        ft.location.z -= _sole_z(verts, arm, B) - 0.004
-    bpy.context.view_layer.update()
-    verts = _deformed_verts(body)
-    for side, (ft, B) in targets.items():
-        sole = _sole_z(verts, arm, B)
+        sole = _sole_z(verts, arm, B, body)
         tail = arm.matrix_world @ arm.pose.bones[f"{B}Leg"].tail
-        print(f"FOOT {tag} {side} sole={sole:.3f} ankle_err={(tail - ft.matrix_world.translation).length:.3f}")
+        print(f"FOOT {tag} {side} shoe_sole={sole:.4f} ankle_err={(tail - ft.matrix_world.translation).length:.3f} body_minz={min(v.z for v in verts):.4f}")
 
 def _on_table(p, tag):
     """Clamp a world point onto this host's half of the table top."""
@@ -207,11 +241,11 @@ def _hand_local(tag, root, arm, side, B, table_h):
     up = arm.pose.bones[f"{B}Arm"]; fa = arm.pose.bones[f"{B}ForeArm"]
     sh = arm.matrix_world @ up.head
     reach = ((arm.matrix_world @ up.tail) - sh).length + ((arm.matrix_world @ fa.tail) - (arm.matrix_world @ fa.head)).length
-    budget = reach * 0.98
+    budget = reach * POSE["reach"]
     fwd = (root.matrix_world.to_3x3() @ Vector((0, -1, 0))).normalized()
     lat = (root.matrix_world.to_3x3() @ Vector((1 if side == "L" else -1, 0, 0))).normalized()
     z = table_h + POSE["wrist"][2]
-    natural = _on_table(sh + fwd * 0.32 + lat * 0.05, tag); natural.z = z
+    natural = _on_table(sh + fwd * POSE["hand_fwd"] + lat * POSE["hand_lat"], tag); natural.z = z
     if (natural - sh).length <= budget:
         aim = natural
     else:
@@ -222,10 +256,37 @@ def _hand_local(tag, root, arm, side, B, table_h):
                 if (p - sh).length <= budget and (p - natural).length < best:
                     best = (p - natural).length; aim = p
         if aim is None:
-            delta = natural - sh
-            aim = sh + delta.normalized() * budget; aim.z = z
+            aim = natural
+    aim.z = z
+    d = aim - sh
+    if d.length > budget:
+        room = budget * budget - d.z * d.z
+        horiz = math.hypot(d.x, d.y)
+        if room <= 0 or horiz < 1e-6:
+            aim = Vector((sh.x, sh.y, z))          # can't reach this height in that direction
+        else:
+            sc = math.sqrt(room) / horiz
+            aim = Vector((sh.x + d.x * sc, sh.y + d.y * sc, z))
     print(f"HAND {tag} {side} dist={(aim - sh).length:.3f} budget={budget:.3f} at=({aim.x:.2f},{aim.y:.2f})")
     return root.matrix_world.inverted() @ aim
+
+def _drop_shoulders(arm, deg):
+    """Rest the clavicles down/back: rotate each Shoulder bone about whichever local axis lowers the arm root."""
+    if not deg:
+        return
+    for B in ("Left", "Right"):
+        sh = arm.pose.bones[f"{B}Shoulder"]; arm_b = arm.pose.bones[f"{B}Arm"]
+        sh.rotation_mode = 'XYZ'; best = None
+        sh.rotation_euler = (0, 0, 0); bpy.context.view_layer.update(); bpy.context.view_layer.update(); z0 = (arm.matrix_world @ arm_b.head).z
+        for ax in (0, 1, 2):
+            for sg in (1, -1):
+                e = [0.0, 0.0, 0.0]; e[ax] = math.radians(deg) * sg
+                sh.rotation_euler = e; bpy.context.view_layer.update()
+                dz = (arm.matrix_world @ arm_b.head).z - z0
+                if best is None or dz < best[0]:
+                    best = (dz, tuple(e))
+        sh.rotation_euler = best[1]; bpy.context.view_layer.update()
+        print(f"SHOULDER {arm.name} {B} drop dz={best[0]:+.3f} rot={tuple(round(math.degrees(x)) for x in best[1])}")
 
 def build(TY, TZ, layout, table_h, M=None):
     import build_set
@@ -237,7 +298,11 @@ def build(TY, TZ, layout, table_h, M=None):
         root.location = L["loc"]; root.rotation_euler = (0, 0, math.radians(L["rot"]))
         for p in PROPS: root[p] = 0.0
         bpy.context.view_layer.update()
-        S = seat_height((L["loc"][0] - math.sin(math.radians(L["rot"])) * 0.17, L["loc"][1] + math.cos(math.radians(L["rot"])) * 0.17))
+        try:
+            from build_props_lowpoly import CHAIR_BACK as _cb
+        except Exception:
+            _cb = 0.24
+        S = seat_height((L["loc"][0] - math.sin(math.radians(L["rot"])) * _cb, L["loc"][1] + math.cos(math.radians(L["rot"])) * _cb))
         print("SEAT", tag, S)
         arm, body = import_char(tag, cfg)
         arm.parent = root
@@ -253,8 +318,13 @@ def build(TY, TZ, layout, table_h, M=None):
             feet = min((RI @ (arm.matrix_world @ arm.pose.bones[b].tail)).z for b in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"))
             arm.location = arm.location + Vector((-hips.x, POSE["back"] - hips.y, 0.03 - feet))   # centre on the chair; soles are planted afterwards
             bpy.context.view_layer.update()
+            butt = _pelvis_underside(arm, _deformed_verts(body))
+            if butt and butt > POSE["max_butt"]:      # long-legged sit (Jotha) -> lower the hips, leg IK bends the knees more
+                arm.location.z -= butt - POSE["max_butt"]; bpy.context.view_layer.update()
+                print(f"HIPDROP {tag} {butt - POSE['max_butt']:.3f}")
             _fit_chair(tag, arm, body)          # Hez's pelvis hangs lower on the bone than Jotha's — a fixed hip offset sinks him
             _plant_feet(tag, root, arm, body)
+            _drop_shoulders(arm, POSE["shoulder_drop"])
         else:
             hipj = arm.data.bones["LeftUpLeg"].head_local.z * arm.scale.z
             arm.location = (0, POSE["back"], S + POSE["hip_above_seat"] - hipj)
@@ -266,7 +336,13 @@ def build(TY, TZ, layout, table_h, M=None):
             w = POSE["wrist"]
             hand = _hand_local(tag, root, arm, side, B, table_h) if seated else (sx * w[0], w[1], table_h + w[2])
             wt = empty(f"{tag}_Wrist{side}", hand, root)
-            ep = POSE["elbow_pole"]; pole = empty(f"{tag}_ElbowPole{side}", (sx * ep[0], ep[1], ep[2]), root)
+            if seated:   # elbow hangs down, a little out and back from the shoulder -> relaxed bend
+                shw = arm.matrix_world @ arm.pose.bones[f"{B}Arm"].head
+                lat = (root.matrix_world.to_3x3() @ Vector((sx, 0, 0))).normalized(); fw = (root.matrix_world.to_3x3() @ Vector((0, -1, 0))).normalized()
+                pw = shw + lat * 0.22 - fw * 0.15 + Vector((0, 0, -0.55))
+                pole = empty(f"{tag}_ElbowPole{side}", root.matrix_world.inverted() @ pw, root)
+            else:
+                ep = POSE["elbow_pole"]; pole = empty(f"{tag}_ElbowPole{side}", (sx * ep[0], ep[1], ep[2]), root)
             ik(arm, f"{B}ForeArm", wt, pole, 2, POSE["arm_pole_angle"])
             aim = empty(f"{tag}_HandAim{side}", (0, -0.25, -0.03), wt)
             dt = arm.pose.bones[f"{B}Hand"].constraints.new('DAMPED_TRACK'); dt.target = aim; dt.track_axis = 'TRACK_Y'

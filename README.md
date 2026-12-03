@@ -5,7 +5,7 @@ script, so the scene, the animation and the camera edit are reproducible from th
 
 ## Look (episode 1)
 Soft off-white infinity-cove studio, warm even lighting, rustic wooden table, two boom-arm mics,
-vintage mixer with live VU needles, mug, books, notebooks, headphones, burgundy leather armchairs.
+vintage mixer with live VU needles, mug, books, notebooks, headphones, red low-poly tripod chairs.
 Jotha left (wavy swept-back hair, beard, black shirt), Hez right (short textured hair, full beard,
 glasses, over-ear headphones, black knit sweater). Small CAPLANTHE wordmark top-left.
 (The earlier vintage-study set is still in `scripts/build_set.py` but is no longer used.)
@@ -57,8 +57,8 @@ blender -b scene/caplanthe.blend --python scripts/render_chunk.py -- --perf work
   Simple mic-bleed suppression (a track is ducked when the other one is ≥6 dB louder).
 * **Voice activity** per host (threshold + 0.35 s hang-over) → who holds the floor.
 * **Performance**: blinks (2–5 s, faster while talking), brow raises on loudness onsets, head
-  nods/tilts/turns (seeded smooth noise + speech energy), gaze toward the other host with occasional
-  glances to camera, listener nods, breathing, forward lean while talking, hand gestures
+  nods/tilts/turns (seeded smooth noise + speech energy), seeded random look-at (gaze.py: 2-5 s holds turned to the co-host's face,
+  otherwise camera/forward) with occasional glances to camera, listener nods, breathing, forward lean while talking, hand gestures
   (right/left/both/shrug) while talking, VU needles follow each host.
 * **Auto director** (seeded): opens on the wide, then speaker shots (close-up / medium / over-the-shoulder
   / two-shot), reaction cuts to the listener mid-turn, wide/two/table shots on silence, min 1.6 s /

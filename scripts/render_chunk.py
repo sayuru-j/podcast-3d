@@ -120,11 +120,19 @@ for tag in ("Jotha", "Hez"):
     rig = bpy.data.objects.get(f"{tag}_Rig")
     if rig is not None:
         # Meshy rig: head nod/turn as a quaternion layered (COMBINE) on the sit-idle NLA loop; face via root props above
-        from mathutils import Euler
-        yaw_rel = 0.35 * (yaw - yaw.mean()); qs = np.zeros((n, 4))
-        for i in range(n):
-            qs[i] = Euler((0.3 * pitch[i] * 0 + R(1) * hx[i] * 0.8, yaw_rel[i] + R(1) * hz[i] * 0.8, R(1) * hy[i] * 0.6), 'XYZ').to_quaternion()
-        for k in range(4): fcurve(rig, 'pose.bones["Head"].rotation_quaternion', k, qs[:, k])
+        # + seeded random look-at (gaze.py): chest/neck/head turn to the co-host's face for 2-5 s holds, else camera/forward
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import gaze
+        if f"{tag}.look" in D.files:
+            look = ch(f"{tag}.look")
+        else:   # older perf.npz: derive the same kind of schedule from mouth activity + the episode seed
+            seed = int(D["seed"]) if "seed" in D.files else 7; hi = 0 if tag == "Jotha" else 1
+            sp_s = gaze.speaking_from_mouth(D[f"{tag}.mouth_open"], FPS); sp_o = gaze.speaking_from_mouth(D[f"{other}.mouth_open"], FPS)
+            look = (gaze.look_schedule(sp_s, sp_o, FPS, seed, hi) * (1 - D[f"{tag}.glance"]))[START:END]
+        noise = np.stack([R(1) * hx * 0.8, R(1) * hz * 0.8, R(1) * hy * 0.6], axis=1)
+        s.frame_set(START + 1); bpy.context.view_layer.update()
+        qd = gaze.look_quats(rig, root, heads[other], look, noise)
+        for bone, qs in qd.items():
+            for k in range(4): fcurve(rig, f'pose.bones["{bone}"].rotation_quaternion', k, qs[:, k])
         sp_lean = g("lean")
         for side, gg in (("R", g("gesture_r")), ("L", g("gesture_l"))):
             wt = bpy.data.objects.get(f"{tag}_Wrist{side}")

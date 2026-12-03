@@ -8,6 +8,8 @@ Writes <out>/perf.npz (per-frame animation channels for both hosts + director ca
 scales linearly with episode length (a 1 h episode is ~86k frames, a few MB of float32)."""
 import argparse, json, math, os, subprocess, wave, random
 import numpy as np
+import sys as _sys; _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gaze
 
 def load_audio(path, sr=16000):
     """Decode any audio file to mono float32 at sr via ffmpeg (falls back to wave for plain WAV)."""
@@ -182,6 +184,8 @@ def perform(feat, speaking, holder, fps, seed):
             else: f += fps // 2
         glance = np.clip(bump(n, gl, 0), 0, 1)
         ch[f"{host}.glance"] = glance
+        # seeded random look-at: 1 = turned to the co-host's face, 0 = camera/forward (see gaze.py); a camera glance wins
+        ch[f"{host}.look"] = (gaze.look_schedule(sp > 0, osp > 0, fps, seed, hi) * (1 - glance)).astype(np.float32)
         ch[f"{host}.saccade_x"] = (np.round(noise1(t * 1.7, seed + 71 + hi) * 3) / 3 * 2.5).astype(np.float32)
         ch[f"{host}.saccade_z"] = (np.round(noise1(t * 1.3, seed + 81 + hi) * 3) / 3 * 3.5).astype(np.float32)
         # body
@@ -241,7 +245,7 @@ def main():
     ch["cam.index"] = cam_idx; ch["cam.progress"] = prog; ch["cam.move"] = move; ch["cam.punch"] = punch
     ch["shot.id"] = np.zeros(n, np.int32)
     for i, s in enumerate(shots): ch["shot.id"][s["start"]:s["end"]] = i
-    np.savez_compressed(os.path.join(a.out, "perf.npz"), fps=a.fps, n=n, cams=np.array(CAMS), **{k: np.asarray(v) for k, v in ch.items()})
+    np.savez_compressed(os.path.join(a.out, "perf.npz"), fps=a.fps, n=n, seed=a.seed, cams=np.array(CAMS), **{k: np.asarray(v) for k, v in ch.items()})
     with open(os.path.join(a.out, "shots.json"), "w") as f:
         json.dump(dict(fps=a.fps, frames=n, seconds=n / a.fps, shots=[dict(s, t0=round(s["start"] / a.fps, 2), t1=round(s["end"] / a.fps, 2)) for s in shots]), f, indent=1)
     print(f"frames={n} ({n / a.fps:.1f}s) shots={len(shots)} speaking J={speaking['Jotha'].mean():.2f} H={speaking['Hez'].mean():.2f}")

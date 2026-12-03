@@ -18,7 +18,7 @@ Re-download the Poly Haven assets with `python3 scripts/fetch_assets.py`.
 | Item | Model | Author | Licence | Page | File |
 |---|---|---|---|---|---|
 | Wooden table | "Table" | CreativeTrio | CC0 1.0 | https://poly.pizza/m/KndwzSWSHR | https://static.poly.pizza/f5a05305-781b-46b0-8ccb-a6928f551ba8.glb |
-| Armchair (x2, recoloured burgundy) | "Armchair" | CreativeTrio | CC0 1.0 | https://poly.pizza/m/myd1WSucAz | https://static.poly.pizza/2584a961-1b06-4fb7-ba7d-1074b52ca908.glb |
+| Armchair (x2, recoloured burgundy; fallback only, `CAPLANTHE_CHAIR=armchair` - default chairs are the procedural tripod chairs in build_props_lowpoly.py) | "Armchair" | CreativeTrio | CC0 1.0 | https://poly.pizza/m/myd1WSucAz | https://static.poly.pizza/2584a961-1b06-4fb7-ba7d-1074b52ca908.glb |
 | Audio mixer | "Mixing Desk for Audio" | Peter Simcoe | CC-BY 3.0 | https://poly.pizza/m/4GCowIjU9CG | https://static.poly.pizza/a6ee987d-710c-4ff0-bb6a-5d69b06c653b.glb |
 | Coffee mug | "Mug" | Poly by Google | CC-BY 3.0 | https://poly.pizza/m/2jVUdnj4mVP | https://static.poly.pizza/dec20800-65b1-4a52-b3fb-3ce03243bf29.glb |
 | Book stack | "Book Stack" | Danni Bittman | CC-BY 3.0 | https://poly.pizza/m/1WggoIFq8tx | https://static.poly.pizza/b8d88c42-85c7-4b58-8758-09561f47edd0.glb |

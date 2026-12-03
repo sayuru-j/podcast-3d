@@ -46,7 +46,7 @@ def cameras():
         return c
     C = {}
     C["CamWide"] = cam("CamWide", (0, -5.6, 1.4), (0, 0.1, 1.08), 40, 8.0)
-    C["CamTwo"] = cam("CamTwo", (0, -3.6, 1.3), (0, 0.1, 1.08), 42, 5.6)
+    C["CamTwo"] = cam("CamTwo", (0, -3.75, 1.12), (0, 0.1, 0.68), 38, 5.6)   # lower + a touch wider so the feet stay in frame (was (0,-3.6,1.3)->(0,0.1,1.08), 42 mm)
     C["CamTable"] = cam("CamTable", (0.45, -1.05, 1.02), (0, 0.05, 0.8), 40, 2.0)
     bpy.context.view_layer.update()
     H = {t: bpy.data.objects[f"{t}_HeadPiv"].matrix_world.translation.copy() for t in ("Jotha", "Hez")}

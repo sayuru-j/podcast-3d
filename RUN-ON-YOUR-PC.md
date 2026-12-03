@@ -34,9 +34,15 @@ rm scene/caplanthe.blend && ./scripts/blender.sh --python scripts/build_scene.py
     `$env:CAPLANTHE_CHARS="meshy"; & "C:\Program Files\Blender Foundation\Blender 4.2\blender.exe" -b --factory-startup --python scripts\build_scene.py`
   then render as before: `python scripts\run_episode.py --blender "C:\...\blender.exe" --res 1920x1080 --samples 16`
 - Where things are placed: chair + character positions/angles = `LAYOUT` in `scripts/build_studio.py` (loc, rot in degrees);
-  chairs follow it in `build_props_lowpoly.build()` (0.17 m behind the host root, same rotation); characters in
+  chairs follow it in `build_props_lowpoly.build()` (procedural low-poly tripod chair `tripod_chair()`, seat centre
+  `CHAIR_BACK`=0.15 m behind the host root, same rotation; `CAPLANTHE_CHAIR=armchair` brings back the old boxy armchair); characters in
   `build_meshy.build()` (seat height ray-cast, feet put on the floor, chair height scaled to the take, hand IK targets
   `<Tag>_WristL/R` on the table, `POSE` dict for offsets). Sit-idle loop: `build_meshy.make_idle()` (upright part of the
   Mixamo clip, retimed 60->24 fps, cycled on an NLA track, Hez phase-offset 1.3 s).
 - Face: `scripts/meshy_face.py` (auto-detects eyes/mouth from the texture, adds Half/Open/O/Wide/Smile/BrowUp/BrowFrown
   shape keys + mouth cavity + blink lids, driven by `<Tag>_Root` props). Lip sync/blink/head nods come from render_chunk.py.
+- Look-at: `scripts/gaze.py`. analyze_audio.py writes a seeded `<Host>.look` channel (same `--seed` as the camera
+  director, default 7): each host turns chest/neck/head to the co-host's face for 2-5 s holds (~1/3 of the time,
+  listener more often than talker), otherwise faces camera/forward. render_chunk.py keys it on Spine02/neck/Head
+  (COMBINE over the sit-idle). Older perf.npz files without the channel get the same kind of schedule derived on the fly.
+  Stills of both states: `blender -b scene/caplanthe.blend -P scripts/meshy_snapshots.py -- renders/snapshots tripod 16 look`.
