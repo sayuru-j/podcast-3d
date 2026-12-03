@@ -10,7 +10,7 @@ Runs after the set + characters are built (build_scene.py calls apply()), or sta
 import bpy, sys, random
 import numpy as np
 
-SKIP = ("Cove", "Lens", "VUFace", "Notebook", "_Eye", "_Body", "_MouthCav", "_Lid")
+SKIP = ("Cove", "Slats", "Lens", "VUFace", "Notebook", "_Eye", "_Body", "_MouthCav", "_Lid")
 KEEP_TEX = ("VU", "Notebook")          # materials that keep their image (meter scales, pages)
 # target face counts (static meshes) or ratios (shape-keyed meshes, decimated in edit mode)
 TARGET = {"_HairClumps": None, "_Torso": 900, "_Hand": 300, "ArmChair": 1400, "WoodenTable": 500,
@@ -119,20 +119,23 @@ def eyes():
 
 def lights(scene):
     e = scene.eevee
-    e.use_gtao = True; e.gtao_distance = 0.6
+    e.use_gtao = True; e.gtao_distance = 1.1
     e.use_shadows = True
-    try: e.shadow_ray_count = 2; e.shadow_step_count = 6
+    try:
+        e.shadow_ray_count = 4; e.shadow_step_count = 10
+        e.shadow_resolution_scale = 1.0
     except Exception: pass
-    scene.view_settings.exposure = -0.25
-    scene.view_settings.look = 'AgX - Base Contrast'
-    for o in scene.objects:
-        if o.type == 'LIGHT':
-            if o.data.type == 'AREA': o.data.size = max(o.data.size, 2.5)
-            elif o.data.type in ('SPOT', 'POINT'): o.data.shadow_soft_size = max(o.data.shadow_soft_size, 0.4)
-    w = scene.world
-    if w and w.use_nodes:
-        for n in w.node_tree.nodes:
-            if n.type == 'BACKGROUND': n.inputs["Strength"].default_value = max(n.inputs["Strength"].default_value, 0.45)
+    try:
+        e.use_raytracing = True
+        rt = e.ray_tracing_options
+        rt.resolution_scale = '4'
+        rt.trace_max_roughness = 0.45
+        print("RAYTRACE on")
+    except Exception as ex:
+        print("RAYTRACE skip", ex)
+    # leave light size, colour, and the dark world as lighting() set them
+    scene.view_settings.exposure = -0.18
+    scene.view_settings.look = 'AgX - Medium High Contrast'
 
 def apply(scene=None):
     scene = scene or bpy.context.scene

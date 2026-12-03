@@ -1,5 +1,5 @@
-"""Episode-1 look: soft off-white seamless studio (infinity cove), wooden table, two boom mics,
-vintage mixer with VU meters, mug, books, notebooks, headphones, burgundy leather chairs."""
+"""Episode-1 look: dark fluted wall, teal side columns, burnt-orange floor light,
+wooden table, two boom mics, mixer, mug, books, notebooks, headphones."""
 import bpy, bmesh, math, random, os
 from mathutils import Vector
 from lib import *
@@ -16,22 +16,24 @@ LAYOUT = {  # character root position / facing (deg about Z; 0 = facing -Y, + tu
 
 def cove(M):
     set_coll(coll("Cove"))
-    # profile in YZ: floor -> quarter circle -> wall; extruded along X
-    pts = [(-8.0, 0.0)]
-    R0, yc = 2.2, 3.0
-    for i in range(17):
-        a = math.radians(-90 + 90 * i / 16); pts.append((yc + R0 * math.cos(a) * 1.0 - 0.0 + 0 * i, R0 + R0 * math.sin(a)))
-    pts = [(-8.0, 0.0)] + [(yc + R0 * math.sin(math.radians(90 * i / 16)), R0 - R0 * math.cos(math.radians(90 * i / 16))) for i in range(17)] + [(yc + R0, 9.0)]
-    bm = bmesh.new(); W = 24.0
-    left = [bm.verts.new((-W / 2, y, z)) for y, z in pts]; right = [bm.verts.new((W / 2, y, z)) for y, z in pts]
-    for i in range(len(pts) - 1): bm.faces.new((left[i], right[i], right[i + 1], left[i + 1]))
-    me = bpy.data.meshes.new("Cove"); bm.to_mesh(me); bm.free()
-    m = pbr("CovePaper", (0.78, 0.74, 0.68), rough=0.92, spec=0.2)
-    N, L = m.node_tree.nodes, m.node_tree.links; b = N["Principled BSDF"]
-    nz = N.new("ShaderNodeTexNoise"); nz.inputs["Scale"].default_value = 3.0; nz.inputs["Detail"].default_value = 6
-    mx = N.new("ShaderNodeMix"); mx.data_type = 'RGBA'; mx.inputs["Factor"].default_value = 0.06
-    mx.inputs["A"].default_value = (0.78, 0.74, 0.68, 1); L.new(nz.outputs["Color"], mx.inputs["B"]); L.new(mx.outputs["Result"], b.inputs["Base Color"])
-    o = obj("Cove", me, mat=m); smooth(o); return o
+    # flat floor with enough albedo for the burnt-orange light to read. The wall is the slat mesh.
+    m = pbr("CovePaper", (0.09, 0.075, 0.065), rough=0.94, spec=0.08)
+    return box("Cove", (20.0, 22.0, 0.04), (0.0, -1.2, -0.02), mat=m)
+
+def slats(M):
+    """Vertical flutes the wide camera can see. A dark backer fills the gaps."""
+    set_coll(coll("Slats"))
+    wall_y = 4.55
+    box("SlatsBack", (16.0, 0.05, 5.0), (0.0, wall_y + 0.16, 2.45), mat=pbr("SlatBack", (0.012, 0.016, 0.020), rough=0.9, spec=0.1))
+    bm = bmesh.new()
+    pitch, count = 0.11, 130
+    x0 = -count * pitch / 2
+    for i in range(count):
+        g = bmesh.ops.create_cube(bm, size=1.0); vs = g["verts"]
+        bmesh.ops.scale(bm, vec=(0.048, 0.14, 4.8), verts=vs)
+        bmesh.ops.translate(bm, vec=(x0 + i * pitch, wall_y, 2.4), verts=vs)
+    me = bpy.data.meshes.new("Slats"); bm.to_mesh(me); bm.free()
+    return obj("Slats", me, mat=pbr("SlatWall", (0.040, 0.050, 0.060), rough=0.75, spec=0.18))
 
 def table_and_props(M):
     set_coll(coll("TableProps"))
@@ -98,18 +100,28 @@ def chairs(M):
 def lighting(M):
     set_coll(coll("Lights"))
     w = bpy.context.scene.world or bpy.data.worlds.new("World"); bpy.context.scene.world = w; w.use_nodes = True
-    bg = w.node_tree.nodes["Background"]; bg.inputs["Color"].default_value = (0.42, 0.38, 0.33, 1); bg.inputs["Strength"].default_value = 0.25
-    k = light("KeyLight", 'AREA', 650, kelvin(4200), (-1.6, -3.4, 3.6), size=3.5); look_at(k, (0, 0.1, 0.9)); k.data.specular_factor = 0.6
-    f = light("FillLight", 'AREA', 260, kelvin(4800), (2.6, -3.6, 2.2), size=4.0, shadow=False); look_at(f, (0, 0.1, 1.0)); f.data.specular_factor = 0.15
-    bl = light("BackdropLight", 'AREA', 700, kelvin(4500), (0, 1.6, 3.8), size=4.0, shadow=False); look_at(bl, (0, 4.5, 2.4)); bl.data.specular_factor = 0
-    for tag, sx in (("Jotha", -1), ("Hez", 1)):
-        r = light(f"Rim{tag}", 'SPOT', 260, kelvin(3800), (sx * 2.2, 1.9, 2.4), spot=45, size=0.4, shadow=False)
-        look_at(r, (sx * 1.1, 0.12, 1.2))
-    top = light("TopSoft", 'AREA', 220, kelvin(4000), (0, 0, 3.2), size=2.5, shadow=False)
+    bg = w.node_tree.nodes["Background"]; bg.inputs["Color"].default_value = (0.006, 0.010, 0.014, 1); bg.inputs["Strength"].default_value = 0.035
+    # key from the front, with a real shadow, so the faces and the table have form
+    key = light("KeyLight", 'AREA', 260, (1.0, 0.52, 0.26), (0.35, -4.4, 2.35), size=1.4, shadow=True)
+    look_at(key, (0.0, 0.05, 1.0)); key.data.specular_factor = 0.25
+    # burnt-orange pool on the floor in front of the table; the table blocks it toward the wall
+    floor = light("FloorOrange", 'SPOT', 1500, (1.0, 0.18, 0.02), (0.0, -3.2, 2.0), spot=78, blend=0.62, size=0.9, shadow=True)
+    look_at(floor, (0.0, -0.6, 0.0)); floor.data.specular_factor = 0.02
+    # dark blue-gray so every flute reads. The brighter teal is only the two upper corners.
+    wash = light("WallCenter", 'AREA', 70, (0.12, 0.22, 0.30), (0.0, 2.0, 3.4), size=7.0, shadow=False)
+    look_at(wash, (0.0, 4.55, 2.5)); wash.data.specular_factor = 0.0
+    teal = (0.06, 0.55, 0.68)
+    for tag, sx in (("L", -1), ("R", 1)):
+        col = light(f"TealWall{tag}", 'SPOT', 1600, teal, (sx * 3.3, 2.6, 4.9), spot=40, blend=0.86, size=0.5, shadow=False)
+        look_at(col, (sx * 2.5, 4.55, 3.2))
+        rim = light(f"Rim{tag}", 'SPOT', 90, (0.15, 0.45, 0.52), (sx * 2.0, 1.4, 1.9), spot=36, blend=0.6, size=0.25, shadow=False)
+        look_at(rim, (sx * 0.95, 0.05, 1.15))
+    fill = light("FillLight", 'AREA', 35, (0.50, 0.60, 0.68), (-2.4, -3.6, 1.55), size=2.2, shadow=False)
+    look_at(fill, (0.2, 0.05, 1.05)); fill.data.specular_factor = 0.0
 
 def build():
     M = build_set.materials()
-    cove(M); TY, TZ = table_and_props(M); chairs(M); lighting(M)
+    cove(M); slats(M); TY, TZ = table_and_props(M); chairs(M); lighting(M)
     if os.environ.get("CAPLANTHE_PROPS", "lowpoly") == "lowpoly":   # free low-poly prop pack; procedural props kept hidden as fallback
         import build_props_lowpoly as bp
         bp.build(TY, TABLE_H, LAYOUT, TABLE_H); bp.hide_procedural()
