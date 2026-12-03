@@ -51,14 +51,16 @@ export function PreviewPlayer({ src, fps, startAt, playerRef }: {
       compositionHeight={HEIGHT}
       fps={fps}
       initialFrame={Math.min(first.current, frames - 1)}
-      controls
+      // The desk's transport bar and timeline own the clock, the play button and the scrubbing,
+      // so the player's own controls (a second clock and seek bar) are off.
+      controls={false}
       clickToPlay
       doubleClickToFullscreen
       allowFullscreen
-      showPlaybackRateControl
       spaceKeyToPlayOrPause={false}
       acknowledgeRemotionLicense
-      style={{ width: "100%" }}
+      // Same 16:9 fit as the still viewer. Inline, because the player's own inline width would win over the stylesheet.
+      style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
     />
   );
 }
