@@ -92,7 +92,7 @@ def build(TY, TZ, layout, table_h):
         b = back_dir(a); ang = math.degrees(math.atan2(b.x, b.y))          # angle of back from +Y
         bake_rot(a, rz=ang)
         d = dims(a); s = 0.86 / d.x
-        a.scale = (s, s, s * 1.05); r = math.radians(P["rot"]); back = 0.17                      # chair sits 0.17 m behind the host root, turned with it
+        a.scale = (s, s, s * 1.05); r = math.radians(P["rot"]); back = 0.24                      # further behind so the toe-in of the back is obvious
         a.location = (P["loc"][0] - math.sin(r) * back, P["loc"][1] + math.cos(r) * back, 0); a.rotation_euler = (0, 0, r)
         recolor(a, lambda c, n: ((BURGUNDY if lum(c) > 0.004 else BURGUNDY_DARK), 0.6, 0.0), "LP_Burgundy"); out[tag] = a
     # mixer: small desk console between the hosts, warm body, dark controls
@@ -114,7 +114,7 @@ def build(TY, TZ, layout, table_h):
         recolor(nb, lambda c, n: (c, 0.75, 0.0), f"LP_Note{i}"); out[f"notebook{i}"] = nb
     # headphones lying on the table, near-black
     h = import_joined("Headphones", "headphones/headphones.glb"); bake_rot(h, rx=90)
-    s = 0.19 / dims(h).x; h.scale = (s, s, s); h.location = (0.5, TY - 0.13, TZ); h.rotation_euler = (0, 0, math.radians(-20))
+    s = 0.19 / dims(h).x; h.scale = (s, s, s); h.location = (0.40, TY - 0.02, TZ); h.rotation_euler = (0, 0, math.radians(-20))
     recolor(h, lambda c, n: ((NEAR_BLACK if lum(c) < 0.3 else (0.03, 0.028, 0.026)), 0.55, 0.0), "LP_HP"); out["headphones"] = h
     # small plant on the back corner of the table
     p = import_joined("Plant", "plant/plant.glb"); s = 0.34 / dims(p).z; p.scale = (s, s, s); p.location = (0.6, TY + 0.27, TZ)
