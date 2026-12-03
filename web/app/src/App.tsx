@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { api, clock, shotAt } from "./api";
 import { Home, projectTitle } from "./Home";
 import { Icon } from "./icons";
@@ -12,6 +12,8 @@ import { Timeline } from "./Timeline";
 import { Characters } from "./Characters";
 import { busyPhase, type Host, type Job, type Look, type Preset } from "./types";
 
+const DOCK_MIN = 190;
+const DOCK_DEFAULT = 236;
 const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0 };
 
 async function decode(url: string) {
@@ -53,6 +55,11 @@ export function App() {
   const [, setHistoryTick] = useState(0);
   const playerRef = useRef<PlayerRef | null>(null);
   const fpsRef = useRef(24);
+  const [dockH, setDockH] = useState(() => {
+    const saved = Number(localStorage.getItem("podcast3d.dockH"));
+    return Number.isFinite(saved) && saved >= DOCK_MIN ? saved : DOCK_DEFAULT;
+  });
+  const [dockDrag, setDockDrag] = useState(false);
   const previewOn = useRef(false);
   const saveSeq = useRef(0);
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
@@ -292,6 +299,30 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  useEffect(() => {
+    localStorage.setItem("podcast3d.dockH", String(Math.round(dockH)));
+  }, [dockH]);
+
+  // The grip on the timeline's top edge resizes the whole panel; the lanes grow and shrink with it.
+  function dragDock(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const y0 = e.clientY;
+    const h0 = dockH;
+    const limit = (v: number) => Math.round(Math.min(Math.max(v, DOCK_MIN), window.innerHeight * 0.62));
+    setDockDrag(true);
+    const move = (ev: PointerEvent) => setDockH(limit(h0 + (y0 - ev.clientY)));
+    const finish = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      setDockDrag(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
   function seek(t: number) {
     const limitJ = Number.isFinite(jAudio.current.duration) ? jAudio.current.duration : t;
     const limitH = Number.isFinite(hAudio.current.duration) ? hAudio.current.duration : t;
@@ -452,7 +483,7 @@ export function App() {
   }, [showPreview, job?.id]);
 
   return (
-    <div className={"app" + (job ? "" : " home-mode")}>
+    <div className={"app" + (job ? "" : " home-mode")} style={{ "--dock": dockH + "px" } as CSSProperties}>
       <header className="topbar">
         <div className="brand">
           <span className="logo" aria-hidden="true"><Icon name="cube" size={16} /></span>
@@ -657,6 +688,20 @@ export function App() {
       </div>
 
       <footer className="dock">
+        <div
+          className={"dock-grip" + (dockDrag ? " dragging" : "")}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize the timeline"
+          title="Drag to resize the timeline, double-click to reset"
+          tabIndex={0}
+          onPointerDown={dragDock}
+          onDoubleClick={() => setDockH(DOCK_DEFAULT)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowUp") { e.preventDefault(); setDockH((h) => Math.min(Math.round(window.innerHeight * 0.62), h + 24)); }
+            else if (e.key === "ArrowDown") { e.preventDefault(); setDockH((h) => Math.max(DOCK_MIN, h - 24)); }
+          }}
+        />
         <div className="transport">
           <button type="button" className="play-btn" disabled={!job} onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
             <Icon name={playing ? "pause" : "play"} size={16} />

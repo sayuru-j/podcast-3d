@@ -67,7 +67,7 @@ select option { background: #1c1c1c; color: var(--ink); }
 input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 
 .app {
-  height: 100dvh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 214px;
+  height: 100dvh; display: grid; grid-template-rows: 52px minmax(0, 1fr) clamp(190px, var(--dock, 236px), 62dvh);
   overflow: hidden; background: var(--bg);
 }
 
@@ -276,7 +276,7 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .log pre { margin: 0; max-height: 140px; overflow: auto; padding: 0 12px 12px; color: #a9a9a9; font: 11px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 
 /* Dock */
-.dock { min-height: 0; overflow: hidden; border-top: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
+.dock { position: relative; min-height: 0; overflow: hidden; border-top: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
 .play-btn {
   width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 0;
   background: #fff; color: #111; display: grid; place-items: center;
@@ -292,20 +292,59 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .meta { margin-right: auto; }
 .note, .err { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42%; }
 .err { color: var(--danger); }
-.timeline { position: relative; padding: 4px 12px 8px; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-.timeline { user-select: none; -webkit-user-select: none; touch-action: none; }
+/* Timeline: fixed labels on the left, a zoomable window on the right, a navigator bar under the lanes */
+.timeline {
+  position: relative; flex: 1 1 auto; min-height: 0; padding: 4px 12px 6px;
+  display: grid; grid-template-columns: 68px minmax(0, 1fr); column-gap: 8px; row-gap: 4px;
+  grid-template-rows: 16px 28px minmax(24px, 1fr) minmax(24px, 1fr) 18px;
+  user-select: none; -webkit-user-select: none; touch-action: none;
+}
 .timeline.scrubbing, .timeline.scrubbing * { cursor: ew-resize !important; }
-.lane { display: grid; grid-template-columns: 68px 1fr; gap: 8px; align-items: center; }
-.lane span { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.lane span.jotha { color: var(--amber); }
-.lane span.hez { color: var(--teal); }
-.lane-track { width: 100%; height: 48px; background: var(--well); border-radius: 6px; display: block; cursor: pointer; }
-.ruler { position: relative; height: 16px; }
+.tl-label { grid-column: 1; display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.tl-label.jotha { color: var(--amber); }
+.tl-label.hez { color: var(--teal); }
+.tl-viewport { grid-column: 2; grid-row: 1 / 5; min-width: 0; min-height: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tl-viewport::-webkit-scrollbar { display: none; }
+.tl-content {
+  position: relative; height: 100%; min-width: 100%;
+  display: grid; grid-template-rows: 16px 28px minmax(24px, 1fr) minmax(24px, 1fr); row-gap: 4px;
+}
+.lane-track { min-width: 0; min-height: 0; background: var(--well); border-radius: 6px; cursor: pointer; }
+.lane-track.wave { position: relative; overflow: hidden; }
+.lane-track.wave canvas { position: sticky; left: 0; display: block; height: 100%; }
+.ruler { position: relative; cursor: pointer; }
 .ruler em {
   position: absolute; top: 0; bottom: 0; padding-left: 4px; border-left: 1px solid rgba(255, 255, 255, 0.18);
-  font-style: normal; font-size: 10px; line-height: 14px; color: var(--muted); font-variant-numeric: tabular-nums;
+  font-style: normal; font-size: 10px; line-height: 14px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.shots { position: relative; height: 28px; }
+.tl-zoom { grid-column: 1; display: flex; align-items: center; gap: 2px; }
+.tl-zoom button {
+  width: 20px; height: 18px; padding: 0; display: grid; place-items: center;
+  border-radius: 5px; border: 1px solid var(--line); background: transparent; color: var(--soft);
+}
+.tl-zoom button:hover:not(:disabled) { background: var(--bg-3); color: var(--ink); }
+.tl-zoom button:disabled { opacity: 0.35; }
+.tl-nav { grid-column: 2; position: relative; border-radius: 9px; background: var(--well); border: 1px solid var(--line); }
+.tl-nav.zoomed { cursor: pointer; }
+.tl-thumb { position: absolute; top: 1px; bottom: 1px; min-width: 18px; border-radius: 7px; background: #3b444d; }
+.tl-nav.zoomed .tl-thumb { background: #52606c; cursor: grab; }
+.tl-nav.zoomed .tl-thumb:hover, .tl-nav.dragging .tl-thumb { background: #62727f; }
+.tl-nav.dragging, .tl-nav.dragging * { cursor: grabbing !important; }
+.tl-edge { position: absolute; top: 0; bottom: 0; width: 9px; cursor: ew-resize; }
+.tl-edge.left { left: 0; }
+.tl-edge.right { right: 0; }
+.tl-edge::after { content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 2px; background: rgba(255, 255, 255, 0.45); }
+.tl-edge.left::after { left: 3px; }
+.tl-edge.right::after { right: 3px; }
+.tl-edge:hover::after { background: #fff; }
+.dock-grip { position: absolute; top: 0; left: 0; right: 0; height: 7px; z-index: 6; cursor: ns-resize; touch-action: none; }
+.dock-grip::after {
+  content: ""; position: absolute; left: 50%; top: 2px; width: 46px; height: 3px; margin-left: -23px; border-radius: 3px;
+  background: var(--accent); opacity: 0; transition: opacity 0.12s ease;
+}
+.dock-grip:hover::after, .dock-grip:focus-visible::after, .dock-grip.dragging::after { opacity: 0.9; }
+.dock-grip:focus-visible { outline: none; }
+.shots { position: relative; overflow: hidden; }   /* a very short shot at the end must not widen the lane */
 .shot {
   position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: #2e3640;
   border-left: 2px solid rgba(255, 255, 255, 0.35);
@@ -399,7 +438,7 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .shot.hez { background: #0d5b56; border-left-color: var(--teal); }
 .shot.both { background: #2e3640; }
 .playhead {
-  position: absolute; top: 2px; bottom: 8px; width: 2px; margin-left: -1px; background: #fff;
+  position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff;
   pointer-events: none; z-index: 2; box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
 }
 .playhead::after {
