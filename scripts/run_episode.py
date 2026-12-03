@@ -18,6 +18,8 @@ ap.add_argument("--res", default="1920x1080"); ap.add_argument("--samples", type
 ap.add_argument("--jobs", type=int, default=1); ap.add_argument("--chunk", type=int, default=1440)
 ap.add_argument("--seed", type=int, default=7); ap.add_argument("--fps", type=int, default=24)
 ap.add_argument("--max-seconds", type=float, default=0); ap.add_argument("--rebuild", action="store_true")
+ap.add_argument("--shots", default="", help="hand-edited shot list (frames, JSON) that replaces the director's camera plan")
+ap.add_argument("--scene", default="", help="render this .blend (a per-project cast scene) instead of scene/caplanthe.blend")
 a = ap.parse_args()
 os.chdir(ROOT)
 name = os.path.splitext(os.path.basename(a.out))[0]; work = os.path.join("work", name); os.makedirs(os.path.join(work, "chunks"), exist_ok=True)
@@ -29,11 +31,14 @@ def blender(args):
 t0 = time.time()
 sys.path.insert(0, os.path.join(ROOT, "scripts")); import scene_stale
 why = "--rebuild" if a.rebuild else scene_stale.stale_reason()      # missing / build inputs newer / stamp mismatch
+if a.scene: why = None                                              # a cast scene is built by the desk; the master is not used
 if why:
     print("rebuilding scene/caplanthe.blend:", why, flush=True)
     subprocess.run(blender(["--python", "scripts/build_scene.py"]), check=True)
 subprocess.run([sys.executable, "scripts/analyze_audio.py", "--jotha", a.jotha, "--hez", a.hez, "--out", work, "--fps", str(a.fps),
                 "--seed", str(a.seed), "--max-seconds", str(a.max_seconds)], check=True)
+if a.shots:
+    subprocess.run([sys.executable, "scripts/apply_shots.py", "--perf", os.path.join(work, "perf.npz"), "--shots", a.shots], check=True)
 import numpy as np
 n = int(np.load(os.path.join(work, "perf.npz"))["n"])
 chunks = []; procs = []
@@ -46,7 +51,7 @@ while procs or running:
     while procs and len(running) < a.jobs:
         s, e, c = procs.pop(0)
         log = open(c + ".log", "w")
-        p = subprocess.Popen(blender(["scene/caplanthe.blend", "--python", "scripts/render_chunk.py", "--", "--perf", os.path.join(work, "perf.npz"),
+        p = subprocess.Popen(blender([a.scene or "scene/caplanthe.blend", "--python", "scripts/render_chunk.py", "--", "--perf", os.path.join(work, "perf.npz"),
                                       "--start", str(s), "--end", str(e), "--out", c + ".tmp.mp4", "--samples", str(a.samples), "--res", a.res]),
                              stdout=log, stderr=subprocess.STDOUT)
         running.append((p, c, log)); print(f"render frames {s}-{e}")
