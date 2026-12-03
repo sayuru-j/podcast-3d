@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcast3D</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <p class="mark">Podcast3D</p>
+    <h1>Episode desk</h1>
+  </div>
+  <p class="health" id="health">checking the local tools…</p>
+</header>
+
+<section class="drops">
+  <label class="drop" id="drop-jotha">
+    <span class="who">Jotha</span>
+    <span class="hint" id="name-jotha">Drop his track, or click to choose</span>
+    <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" id="file-jotha">
+  </label>
+  <label class="drop" id="drop-hez">
+    <span class="who">Hez</span>
+    <span class="hint" id="name-hez">Drop his track, or click to choose</span>
+    <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" id="file-hez">
+  </label>
+  <button type="button" class="go" id="analyze" disabled>Read the cut</button>
+</section>
+<p class="note" id="note"></p>
+
+<section class="board" id="board" hidden>
+  <div class="transport">
+    <button type="button" id="play" aria-label="Play">Play</button>
+    <span class="time" id="time">0:00.0 / 0:00.0</span>
+    <span class="meta" id="meta"></span>
+  </div>
+  <div class="timeline" id="timeline">
+    <div class="lane shots">
+      <span class="lane-name">Cut</span>
+      <div class="track" id="shots"></div>
+    </div>
+    <div class="lane jotha">
+      <span class="lane-name">Jotha</span>
+      <canvas id="wave-jotha" height="72"></canvas>
+    </div>
+    <div class="lane hez">
+      <span class="lane-name">Hez</span>
+      <canvas id="wave-hez" height="72"></canvas>
+    </div>
+    <div class="playhead" id="playhead"></div>
+  </div>
+</section>
+
+<section class="actions" id="actions" hidden>
+  <article class="wide">
+    <header>
+      <h2>Still</h2>
+      <p>One frame at the playhead, Eevee, 1280×720. Scrub the timeline, then render.</p>
+    </header>
+    <p class="still-at" id="still-at">Playhead 0:00.0</p>
+    <label class="field">Samples
+      <input type="number" id="still-samples" min="4" max="64" value="16" step="1">
+    </label>
+    <button type="button" id="still-go">Render still</button>
+    <img id="still" alt="Still frame of the episode" hidden>
+  </article>
+  <article>
+    <header>
+      <h2>Preview</h2>
+      <p>Small Eevee render, 640×360, 4 samples. First run also rebuilds the scene.</p>
+    </header>
+    <label class="field">Seconds
+      <input type="number" id="preview-seconds" min="2" max="120" value="8" step="1">
+    </label>
+    <button type="button" id="preview-go">Render preview</button>
+    <video id="preview" controls playsinline hidden></video>
+  </article>
+  <article>
+    <header>
+      <h2>Export</h2>
+      <p>Full episode, both tracks mixed. Cycles uses the GPU and is much slower.</p>
+    </header>
+    <div class="fields">
+      <label class="field">Size
+        <select id="export-res">
+          <option value="960x540">960×540</option>
+          <option value="1280x720" selected>1280×720</option>
+          <option value="1920x1080">1920×1080</option>
+        </select>
+      </label>
+      <label class="field">Samples
+        <input type="number" id="export-samples" min="4" max="64" value="8" step="1">
+      </label>
+      <label class="check"><input type="checkbox" id="export-cycles"> Cycles</label>
+    </div>
+    <label class="field">Limit seconds <span class="muted">(0 = full)</span>
+      <input type="number" id="export-seconds" min="0" max="7200" value="0" step="1">
+    </label>
+    <button type="button" id="export-go">Export MP4</button>
+    <a id="download" hidden download>Download export</a>
+  </article>
+</section>
+
+<pre class="log" id="log" hidden></pre>
+<p class="err" id="err" hidden></p>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
