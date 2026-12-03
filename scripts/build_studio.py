@@ -7,9 +7,11 @@ import build_set
 
 rnd = random.Random(11)
 TABLE_H = 0.76
+CHAIR_ROT = float(os.environ.get("CAPLANTHE_CHAIR_ROT", "20"))   # deg: 0 = facing camera, 90 = side-on. 20 = toe-in, hosts in 3/4 to camera
+CHAIR_X = float(os.environ.get("CAPLANTHE_CHAIR_X", "0.95"))
 LAYOUT = {  # character root position / facing (deg about Z; 0 = facing -Y, + turns toward +X)
-    "Jotha": dict(loc=(-0.98, 0.05, 0), rot=30),   # 3/4 toward Hez and the camera
-    "Hez": dict(loc=(0.98, 0.05, 0), rot=-30),
+    "Jotha": dict(loc=(-CHAIR_X, 0.05, 0), rot=CHAIR_ROT),   # natural podcast 3/4: turned toward Hez and the camera
+    "Hez": dict(loc=(CHAIR_X, 0.05, 0), rot=-CHAIR_ROT),
 }
 
 def cove(M):
