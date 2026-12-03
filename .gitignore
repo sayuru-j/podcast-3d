@@ -1,0 +1,8 @@
+# generated scene + build stamp (rebuilt by scripts/build_scene.py; staleness checked by scripts/scene_stale.py)
+scene/caplanthe.blend
+scene/caplanthe.blend1
+scene/caplanthe.blend.stamp
+
+# python bytecode and scratch work
+__pycache__/
+work/
