@@ -261,6 +261,8 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .chip button:first-child { padding: 0 4px 0 12px; }
 .chip button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .chip:has(button.on) { border-color: var(--accent); }
+.chip.builtin button:first-child { padding: 0 12px; }
+.preset-sub { margin: 4px 0 -2px; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .chip .remove { width: 28px; padding: 0; color: var(--muted); }
 .chip .remove:hover:not(:disabled) { background: #2e2e2e; color: var(--ink); }
 

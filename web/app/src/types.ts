@@ -51,6 +51,7 @@ export type Look = {
 export type Preset = Look & {
   id: string;
   name: string;
+  builtin?: boolean;   // ships with the desk: listed first, cannot be removed
 };
 
 export const busyPhase = (phase: string) =>

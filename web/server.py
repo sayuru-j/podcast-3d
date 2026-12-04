@@ -27,6 +27,17 @@ JOBS = os.path.join(ROOT, "work", "ui")
 LOOK_PATH = os.path.join(JOBS, "look.json")
 PRESETS_PATH = os.path.join(JOBS, "presets.json")
 DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0}
+# Looks that ship with the desk. They list ahead of the saved ones and cannot be removed or overwritten.
+BUILTIN_PRESETS = [
+    {"id": "d0000001", "name": "Studio Default", "key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0},
+    {"id": "d0000002", "name": "Warm Evening", "key": 260.0, "graze": 900.0, "sides": 500.0, "amber": 1400.0, "exposure": 0.1},
+    {"id": "d0000003", "name": "Cool Teal", "key": 300.0, "graze": 3400.0, "sides": 900.0, "amber": 260.0, "exposure": -0.1},
+    {"id": "d0000004", "name": "Clean Bright", "key": 650.0, "graze": 1500.0, "sides": 1100.0, "amber": 500.0, "exposure": 0.4},
+    {"id": "d0000005", "name": "Moody Noir", "key": 150.0, "graze": 600.0, "sides": 160.0, "amber": 300.0, "exposure": -0.5},
+    {"id": "d0000006", "name": "Spotlight Desk", "key": 560.0, "graze": 400.0, "sides": 120.0, "amber": 900.0, "exposure": -0.2},
+    {"id": "d0000007", "name": "Soft Even", "key": 380.0, "graze": 1800.0, "sides": 1300.0, "amber": 900.0, "exposure": 0.2},
+]
+BUILTIN_IDS = {row["id"] for row in BUILTIN_PRESETS}
 RENDERS = os.path.join(ROOT, "renders", "ui")
 HOST, PORT = "127.0.0.1", 8765
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".mp4"}
@@ -576,13 +587,20 @@ def _load_presets():
 def _write_presets(rows):
     os.makedirs(JOBS, exist_ok=True)
     with open(PRESETS_PATH, "w", encoding="utf-8") as fh:
-        json.dump(rows, fh, indent=2)
+        json.dump([row for row in rows if row["id"] not in BUILTIN_IDS], fh, indent=2)
+
+
+def _with_builtin(rows):
+    """What the desk lists: the built-in looks first, then the saved ones."""
+    return [{**row, "builtin": True} for row in BUILTIN_PRESETS] + [row for row in rows if row["id"] not in BUILTIN_IDS]
 
 
 def _upsert_preset(body):
     name = " ".join(str(body.get("name") or "").split())[:40]
     if not name:
         raise ValueError("name the preset")
+    if any(row["name"].casefold() == name.casefold() for row in BUILTIN_PRESETS):
+        raise ValueError("that name belongs to a built-in look. Pick another name.")
     look = _clamp_look(body)
     with _lock:
         rows = _load_presets()
@@ -591,12 +609,12 @@ def _upsert_preset(body):
                 row.update(look)
                 row["name"] = name
                 _write_presets(rows)
-                return rows
+                return _with_builtin(rows)
         if len(rows) >= 24:
             raise ValueError("24 presets is the limit. Remove one first.")
         rows.append({"id": uuid.uuid4().hex[:8], "name": name, **look})
         _write_presets(rows)
-        return rows
+        return _with_builtin(rows)
 
 
 def _rename_job(job, body):
@@ -630,10 +648,12 @@ def _delete_job(job_id):
 
 
 def _delete_preset(preset_id):
+    if preset_id in BUILTIN_IDS:
+        raise ValueError("built-in looks cannot be removed")
     with _lock:
         rows = [row for row in _load_presets() if row["id"] != preset_id]
         _write_presets(rows)
-        return rows
+        return _with_builtin(rows)
 
 
 def _apply_look(job, look):
@@ -828,7 +848,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/look":
             return self._json(200, _load_look())
         if path == "/api/presets":
-            return self._json(200, _load_presets())
+            return self._json(200, _with_builtin(_load_presets()))
         if path == "/api/jobs":
             rows = sorted(_jobs.values(), key=lambda j: j.get("created") or 0, reverse=True)
             return self._json(200, [_public(j) for j in rows[:60]])
@@ -1029,7 +1049,10 @@ class Handler(BaseHTTPRequestHandler):
             preset_id = parts[2]
             if not preset_id or not all(c in "0123456789abcdef" for c in preset_id):
                 return self._json(404, {"error": "no such preset"})
-            return self._json(200, _delete_preset(preset_id))
+            try:
+                return self._json(200, _delete_preset(preset_id))
+            except ValueError as ex:
+                return self._json(400, {"error": str(ex)})
         self._json(404, {"error": "not found"})
 
     def _cast_upload(self, job, tag):

@@ -622,9 +622,18 @@ export function App() {
                   <input type="text" maxLength={40} placeholder="Preset name" aria-label="Preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
                   <button type="button" className="with-icon" disabled={!presetName.trim()} onClick={savePreset}><Icon name="bookmark" size={14} /> Save</button>
                 </div>
-                {!presets.length && <p className="hint">Saved looks show up here.</p>}
-                <ul className="preset-list">
-                  {presets.map((row) => (
+                <h3 className="preset-sub">Defaults</h3>
+                <ul className="preset-list" aria-label="Default looks">
+                  {presets.filter((row) => row.builtin).map((row) => (
+                    <li key={row.id} className="chip builtin">
+                      <button type="button" className={row.id === activePreset ? "on" : ""} onClick={() => loadPreset(row)}>{row.name}</button>
+                    </li>
+                  ))}
+                </ul>
+                <h3 className="preset-sub">Saved</h3>
+                {!presets.some((row) => !row.builtin) && <p className="hint">Looks you save show up here.</p>}
+                <ul className="preset-list" aria-label="Saved looks">
+                  {presets.filter((row) => !row.builtin).map((row) => (
                     <li key={row.id} className="chip">
                       <button type="button" className={row.id === activePreset ? "on" : ""} onClick={() => loadPreset(row)}>{row.name}</button>
                       <button type="button" className="remove" aria-label={"Remove " + row.name} onClick={() => removePreset(row)}><Icon name="close" size={13} /></button>
