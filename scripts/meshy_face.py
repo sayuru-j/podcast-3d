@@ -5,8 +5,9 @@ How regions are found (no hand-picked vertex ids):
   2. A 220x220 ray-cast 'photo' of the face in that frame, in rest space: each pixel = surface point + baked
      base-colour texel (via the hit face's UVs).
   3. Eyes = clusters of bright, unsaturated texels (sclera) left/right of centre in the upper face band.
-  4. Mouth line = scan the centre column below the eyes: bottom of the first dark run (moustache), or the middle
-     of a short painted dark mouth just under it; falls back to 1.2 x eye distance below the eyes.
+  4. Mouth line = scan the centre column below the eyes for the first dark run (moustache), then take the first lip
+     groove in the geometry under it (surface normal flips from facing down to facing up); falls back to the
+     moustache bottom, then to 1.2 x eye distance below the eyes.
 Shape keys on <Tag>_Body: Half, Open (jaw rotation about a hinge behind the mouth), O, Wide, Smile (corners),
 BrowUp, BrowFrown.  Extra skinned meshes that follow the Head bone: <Tag>_MouthCav (dark mouth with teeth that
 opens with Half/Open/O/Wide) and <Tag>_LidL/R (skin-coloured lids, 'Blink').  All keys are driven by the
@@ -131,14 +132,31 @@ class Face:
         px = 2 * self.half / N; mouth_j = None; how = "ratio"
         if runs:
             a, b = runs[0]; mouth_j = b; how = "moustache"
-            if len(runs) > 1:
-                a2, b2 = runs[1]
-                if (a2 - b) * px < 0.45 * iod and (b2 - a2) * px < 0.35 * iod and b2 < N - 1 and not dark[min(N - 1, b2 + 1)]:
-                    mouth_j = (a2 + b2) // 2; how = "painted mouth"
         vm = (self.half - (mouth_j + 0.5) * px) if mouth_j is not None else ve - 1.2 * iod
+        if mouth_j is not None:
+            # The lips are geometry, not paint: the mouth line is the first groove under the moustache, where the
+            # surface turns from facing down (underside of the upper lip) to facing up (top of the lower lip).
+            # (A dark mark painted lower down, e.g. Jotha's lower-lip shadow, sits on the chin side and must not win.)
+            g = self._lip_groove(uc, vm - 0.001, vm - 0.22 * iod)
+            if g is not None: vm, how = g, "lip groove"
         vm += OVERRIDE.get(self.tag, {}).get("mouth_dv", 0.0)
         self.eyes, self.iod, self.ve, self.uc, self.vm, self.how = eyes, iod, ve, uc, vm, how
         return self
+
+    def _lip_groove(self, uc, v_top, v_bot, step=0.0005):
+        """First down->up normal flip of the surface between v_top and v_bot (centre +-3 columns), or None."""
+        vs = np.arange(v_top, v_bot, -step); nu = []
+        for v in vs:
+            acc = []
+            for du in (-0.006, -0.003, 0.0, 0.003, 0.006):
+                p, n, _, _ = self.surf(uc + du, v)
+                if p is not None: acc.append(n.dot(self.U))
+            nu.append(np.mean(acc) if acc else 0.0)
+        nu = np.array(nu); k = int(round(0.003 / step))
+        for i in range(1, len(vs)):
+            if nu[i - 1] < 0 <= nu[i] and nu[max(0, i - k):i].min() < -0.3 and nu[i:i + k].max() > 0.1:
+                return float(vs[i - 1] + (vs[i] - vs[i - 1]) * (-nu[i - 1]) / (nu[i] - nu[i - 1]))
+        return None
 
     def debug_npy(self, path):
         np.save(path, self.img)
@@ -188,7 +206,8 @@ def add(tag, root, arm, body, debug_dir=None):
     V = f.V; rel = V - np.array(pm)
     u = rel @ np.array(R); v = rel @ np.array(U); w = rel @ np.array(F)
     hw = f.hw
-    jaw = ss(0.004, -0.012, v) * (1 - ss(0.75 * iod, 1.1 * iod, np.abs(u))) * ss(-0.9 * iod, -0.35 * iod, w) * ss(0.2, 0.7, hw)
+    # tight split at the lip groove: upper lip stays put, the whole lower lip drops with the jaw
+    jaw = ss(0.0015, -0.004, v) * (1 - ss(0.75 * iod, 1.1 * iod, np.abs(u))) * ss(-0.9 * iod, -0.35 * iod, w) * ss(0.2, 0.7, hw)
     jaw *= 1 - ss(-0.9 * iod, -1.4 * iod, v) * ss(-0.2 * iod, -0.5 * iod, w)    # keep the throat in place
     def rot_about(points, wts, deg):
         Rm = Matrix.Rotation(math.radians(deg), 3, R)
@@ -234,13 +253,16 @@ def add(tag, root, arm, body, debug_dir=None):
         return pts
     faces = [(jb * (NA + 1) + ia, jb * (NA + 1) + ia + 1, (jb + 1) * (NA + 1) + ia + 1, (jb + 1) * (NA + 1) + ia) for jb in range(NB) for ia in range(NA)]
     drop = lambda deg: (pm - hinge).length * math.sin(math.radians(deg))
-    base = cav_points(0.0005, 0.0005, mw * 0.8, -0.004)
+    # closed = zero-height sliver already sitting in front of the lips (no area -> invisible, no slit), so a partly
+    # open mouth grows from the lip line instead of a mouth that pokes through the skin on its way out
+    base = cav_points(0.0, 0.0, mw * 0.8, 0.0015)
     cav = _skinned_obj(f"{tag}_MouthCav", base, faces, f, [_mat(f"{tag}_MouthCavM", (0.05, 0.008, 0.008), 0.8), _mat(f"{tag}_TeethM", (0.85, 0.82, 0.75), 0.4)])
     for i, p in enumerate(cav.data.polygons): p.material_index = 1 if i // NA == 0 else 0
     cav.shape_key_add(name="Basis")
-    for name, (top, bot, wid) in {"Half": (0.002, drop(7), 0.9), "Open": (0.003, drop(16), 1.0), "O": (0.003, drop(8), 0.55), "Wide": (0.001, 0.003, 1.25)}.items():
-        k = cav.shape_key_add(name=name, from_mix=False)
-        loc = (np.c_[np.array(cav_points(top, bot, mw * wid, 0.0015)), np.ones(len(base))] @ Mi.T)[:, :3]
+    for name, (top, bot, wid, ins) in {"Half": (0.002, drop(7), 0.9, 0.0015), "Open": (0.003, drop(16), 1.0, 0.0015),
+                                       "O": (0.003, drop(8), 0.55, 0.0055), "Wide": (0.001, 0.003, 1.25, 0.0015)}.items():
+        k = cav.shape_key_add(name=name, from_mix=False)    # O sits further out: its lips push forward 4 mm
+        loc = (np.c_[np.array(cav_points(top, bot, mw * wid, ins)), np.ones(len(base))] @ Mi.T)[:, :3]
         k.data.foreach_set("co", loc.ravel()); _driver(k, "value", root, KEYPROP[name])
     # ---- eyelids: skin-coloured patches, tucked inside the head when open, cover the painted eye on Blink
     skin = []
