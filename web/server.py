@@ -44,6 +44,7 @@ AUDIO_EXT = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".mp4"}
 # The camera set built in scripts/build_scene.py and the moves in scripts/render_chunk.py.
 CAMS = ["CamWide", "CamTwo", "CamCU_Jotha", "CamCU_Hez", "CamMCU_Jotha", "CamMCU_Hez", "CamOTS_Jotha", "CamOTS_Hez", "CamTable"]
 MOVES = ("static", "push", "drift")
+SHOT_STYLES = ("podcast", "cinematic", "interview", "wide")
 MIN_SHOT_FRAMES = 6
 TAGS = ("Jotha", "Hez")
 MAX_CAST_BYTES = 400 * 1024 * 1024
@@ -77,13 +78,14 @@ def _public(job):
         "id", "jotha_name", "hez_name", "seconds", "fps", "frames", "shots",
         "phase", "progress", "error", "preview_ready", "export_ready", "still_ready",
         "still_seconds", "still_rev", "chunks_done", "chunks_total", "progress_pct", "log_tail", "created",
-        "shots_edited", "shots_rev",
+        "shots_edited", "shots_rev", "shot_style",
     )}
     stem = os.path.splitext(job.get("jotha_name") or "cut")[0]
     out["title"] = " ".join(str(job.get("title") or stem).split())[:60] or stem
     out["log_tail"] = job.get("log", [])[-20:]
     out["shots_edited"] = bool(job.get("shots_edited"))
     out["shots_rev"] = float(job.get("shots_rev") or 0)
+    out["shot_style"] = job.get("shot_style") or ""
     out["preview_stale"] = _older_than_shots(job, "preview")
     out["export_stale"] = _older_than_shots(job, "export")
     out["cast"] = {tag: ({"name": entry.get("name") or "custom.fbx"} if entry else None) for tag, entry in _cast_map(job).items()}
@@ -140,6 +142,7 @@ def _analyze(job):
     job["fps"] = edit["fps"]
     job["frames"] = edit["frames"]
     job["shots"] = _public_shots(edit)
+    job["shot_style"] = "podcast"
     job["phase"] = "analyzed"
     job["progress"] = f"{len(job['shots'])} shots, {job['seconds']:.1f}s"
 
@@ -221,8 +224,63 @@ def _edit_shots(job, items):
     os.replace(pending, paths["edit_edl"])
     job["shots"] = _public_shots({"shots": shots})
     job["shots_edited"] = True
+    job["shot_style"] = ""
     job["shots_rev"] = time.time()
     job["progress"] = f"{len(shots)} shots (edited)"
+    _save(job)
+
+
+def _same_cut(a, b):
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if (x.get("cam"), x.get("move"), int(x.get("start")), int(x.get("end"))) != (
+            y.get("cam"), y.get("move"), int(y.get("start")), int(y.get("end"))
+        ):
+            return False
+    return True
+
+
+def _apply_style(job, style):
+    """Recut the episode in one of the automatic styles. The original analysis stays, so Reset can return to it."""
+    if style not in SHOT_STYLES:
+        raise ValueError("that is not one of the cut styles")
+    folder = os.path.join(JOBS, job["id"])
+    pending = os.path.join(folder, "shots.style.json")
+    proc = subprocess.run(
+        [sys.executable, "-u", os.path.join("scripts", "analyze_audio.py"),
+         "--jotha", job["jotha_path"], "--hez", job["hez_path"], "--out", folder,
+         "--fps", str(int(job.get("fps") or 24)), "--seed", "7",
+         "--style", style, "--shots-only", pending],
+        cwd=ROOT, capture_output=True, text=True)
+    if proc.returncode != 0:
+        if os.path.isfile(pending):
+            os.remove(pending)
+        raise RuntimeError((proc.stderr or proc.stdout or "could not recut the episode").strip()[-400:])
+    edit = _read_edl(pending)
+    paths = _plan_paths(job)
+    auto = _read_edl(paths["auto_edl"])
+    if _same_cut(edit["shots"], auto["shots"]):
+        os.remove(pending)
+        if job.get("shots_edited"):
+            _reset_shots(job)
+        job["shot_style"] = style
+        _save(job)
+        return
+    if not os.path.isfile(paths["auto_perf"]):
+        shutil.copyfile(paths["perf"], paths["auto_perf"])
+    applied = subprocess.run(
+        [sys.executable, os.path.join("scripts", "apply_shots.py"), "--perf", paths["perf"], "--shots", pending],
+        cwd=ROOT, capture_output=True, text=True)
+    if applied.returncode != 0:
+        os.remove(pending)
+        raise RuntimeError((applied.stderr or applied.stdout or "could not write the camera plan").strip()[-400:])
+    os.replace(pending, paths["edit_edl"])
+    job["shots"] = _public_shots(edit)
+    job["shots_edited"] = True
+    job["shot_style"] = style
+    job["shots_rev"] = time.time()
+    job["progress"] = f"{len(edit['shots'])} shots ({style})"
     _save(job)
 
 
@@ -236,6 +294,7 @@ def _reset_shots(job):
         os.remove(paths["edit_edl"])
     job["shots"] = _public_shots(_read_edl(paths["auto_edl"]))
     job["shots_edited"] = False
+    job["shot_style"] = ""
     job["shots_rev"] = time.time()
     job["progress"] = f"{len(job['shots'])} shots, {job['seconds']:.1f}s"
     _save(job)
@@ -468,13 +527,20 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
             return
         job["progress"] = "starting Blender"
         job["progress_pct"] = 8
+    perf = _plan_paths(job)["perf"]
+    if not os.path.isfile(perf):
+        job["phase"] = "analyzed"
+        job["error"] = "this project has no camera cut yet"
+        job["progress"] = f"{kind} failed"
+        _save(job)
+        with _lock:
+            _render = None
+        return
     cmd = [sys.executable, "-u", os.path.join("scripts", "run_episode.py"),
            job["jotha_path"], job["hez_path"], out,
            "--blender", BLENDER, "--res", res, "--samples", str(samples),
-           "--jobs", "1", "--chunk", str(chunk), "--max-seconds", str(max_seconds or 0)] + scene_args
-    hand_edit = _plan_paths(job)["edit_edl"]
-    if os.path.isfile(hand_edit):
-        cmd += ["--shots", hand_edit]
+           "--jobs", "1", "--chunk", str(chunk), "--max-seconds", str(max_seconds or 0),
+           "--perf", perf] + scene_args
     try:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     except OSError as ex:
@@ -923,6 +989,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "wait until the current step finishes"})
                 try:
                     _edit_shots(job, body.get("shots") if isinstance(body, dict) else None)
+                except ValueError as ex:
+                    return self._json(400, {"error": str(ex)})
+                except (RuntimeError, OSError) as ex:
+                    return self._json(500, {"error": str(ex)})
+            return self._json(200, _public(job))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "style":
+            job = self._job(parts[2])
+            if not job:
+                self._discard_body()
+                return self._json(404, {"error": "no such job"})
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._discard_body()
+                return self._json(400, {"error": "send the style as JSON"})
+            try:
+                body = self._read_json()
+            except json.JSONDecodeError:
+                return self._json(400, {"error": "the style was not valid JSON"})
+            with _lock:
+                if job.get("phase") != "analyzed" or _render is not None:
+                    return self._json(409, {"error": "wait until the current step finishes"})
+                try:
+                    _apply_style(job, (body.get("style") if isinstance(body, dict) else "") or "")
                 except ValueError as ex:
                     return self._json(400, {"error": str(ex)})
                 except (RuntimeError, OSError) as ex:

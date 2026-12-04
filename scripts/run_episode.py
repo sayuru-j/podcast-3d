@@ -9,7 +9,7 @@ The scene is rebuilt automatically when scene/caplanthe.blend is missing or olde
 
 Needs: Python 3 with numpy, ffmpeg on PATH, Blender 4.2. On a GPU machine use --jobs 1 (Eevee already
 saturates the GPU); on a CPU-only Linux box use --jobs 4 (runs under xvfb-run automatically)."""
-import argparse, os, subprocess, sys, time, shutil
+import argparse, math, os, subprocess, sys, time, shutil
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 ap = argparse.ArgumentParser()
 ap.add_argument("jotha"); ap.add_argument("hez"); ap.add_argument("out")
@@ -19,6 +19,7 @@ ap.add_argument("--jobs", type=int, default=1); ap.add_argument("--chunk", type=
 ap.add_argument("--seed", type=int, default=7); ap.add_argument("--fps", type=int, default=24)
 ap.add_argument("--max-seconds", type=float, default=0); ap.add_argument("--rebuild", action="store_true")
 ap.add_argument("--shots", default="", help="hand-edited shot list (frames, JSON) that replaces the director's camera plan")
+ap.add_argument("--perf", default="", help="render this performance file as-is, so the movie uses its camera cut instead of analyzing the audio again")
 ap.add_argument("--scene", default="", help="render this .blend (a per-project cast scene) instead of scene/caplanthe.blend")
 a = ap.parse_args()
 os.chdir(ROOT)
@@ -35,12 +36,25 @@ if a.scene: why = None                                              # a cast sce
 if why:
     print("rebuilding scene/caplanthe.blend:", why, flush=True)
     subprocess.run(blender(["--python", "scripts/build_scene.py"]), check=True)
-subprocess.run([sys.executable, "scripts/analyze_audio.py", "--jotha", a.jotha, "--hez", a.hez, "--out", work, "--fps", str(a.fps),
-                "--seed", str(a.seed), "--max-seconds", str(a.max_seconds)], check=True)
-if a.shots:
-    subprocess.run([sys.executable, "scripts/apply_shots.py", "--perf", os.path.join(work, "perf.npz"), "--shots", a.shots], check=True)
 import numpy as np
-n = int(np.load(os.path.join(work, "perf.npz"))["n"])
+if a.perf:
+    # The desk's cut already lives in this file (the same one a still renders). A fresh analysis would
+    # direct the episode again and the movie would not match the timeline.
+    perf_path = os.path.abspath(a.perf)
+    with np.load(perf_path) as z:
+        fps = int(z["fps"]); n = int(z["n"])
+    a.fps = fps
+    if a.max_seconds:
+        n = min(n, max(1, int(math.ceil(float(a.max_seconds) * fps))))
+    print(f"cut {perf_path} frames={n} ({n / fps:.1f}s)", flush=True)
+else:
+    subprocess.run([sys.executable, "scripts/analyze_audio.py", "--jotha", a.jotha, "--hez", a.hez, "--out", work, "--fps", str(a.fps),
+                    "--seed", str(a.seed), "--max-seconds", str(a.max_seconds)], check=True)
+    perf_path = os.path.join(work, "perf.npz")
+    if a.shots:
+        subprocess.run([sys.executable, "scripts/apply_shots.py", "--perf", perf_path, "--shots", a.shots], check=True)
+    with np.load(perf_path) as z:
+        n = int(z["n"])
 chunks = []; procs = []
 for s in range(0, n, a.chunk):
     e = min(n, s + a.chunk); c = os.path.abspath(os.path.join(work, "chunks", f"c{s:06d}.mp4")); chunks.append(c)
@@ -51,7 +65,7 @@ while procs or running:
     while procs and len(running) < a.jobs:
         s, e, c = procs.pop(0)
         log = open(c + ".log", "w")
-        p = subprocess.Popen(blender([a.scene or "scene/caplanthe.blend", "--python", "scripts/render_chunk.py", "--", "--perf", os.path.join(work, "perf.npz"),
+        p = subprocess.Popen(blender([a.scene or "scene/caplanthe.blend", "--python", "scripts/render_chunk.py", "--", "--perf", perf_path,
                                       "--start", str(s), "--end", str(e), "--out", c + ".tmp.mp4", "--samples", str(a.samples), "--res", a.res]),
                              stdout=log, stderr=subprocess.STDOUT)
         running.append((p, c, log)); print(f"render frames {s}-{e}")

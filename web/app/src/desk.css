@@ -397,6 +397,15 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .cast-actions button.quiet.armed { color: var(--amber); border-color: var(--amber); }
 .library h3 { margin: 0; padding: 0 2px; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .library > .hint { padding: 0 2px; margin-top: -2px; }
+.cut-styles { display: flex; flex-direction: column; gap: 6px; }
+.cut-style {
+  height: auto; width: 100%; padding: 7px 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  text-align: left; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px;
+}
+.cut-style b { font-size: 12px; font-weight: 600; }
+.cut-style small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.35; }
+.cut-style.on { border-color: var(--accent); background: var(--accent-wash); }
+.cut-style.on b { color: var(--accent); }
 .palette-group { display: flex; flex-direction: column; gap: 6px; }
 .palette { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .cam-chip {

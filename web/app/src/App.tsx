@@ -7,7 +7,7 @@ import { PreviewPlayer } from "./PreviewPlayer";
 import { CAM_MIME, insertShot, patchShot, removeShot, toEdits, toSegs, toShots, type Seg } from "./shotEdit";
 import { StillViewer } from "./StillViewer";
 import { ShotGuide } from "./ShotGuide";
-import { describeCam, palette } from "./shots";
+import { cutStyles, describeCam, palette } from "./shots";
 import { Timeline } from "./Timeline";
 import { Characters } from "./Characters";
 import { busyPhase, type Host, type Job, type Look, type Preset } from "./types";
@@ -50,8 +50,9 @@ export function App() {
   const jAudio = useRef(new Audio());
   const hAudio = useRef(new Audio());
   const playingRef = useRef(false);
-  const past = useRef<{ shots: Job["shots"]; edited: boolean }[]>([]);
-  const future = useRef<{ shots: Job["shots"]; edited: boolean }[]>([]);
+  const past = useRef<{ shots: Job["shots"]; edited: boolean; style: string }[]>([]);
+  const future = useRef<{ shots: Job["shots"]; edited: boolean; style: string }[]>([]);
+  const [cutting, setCutting] = useState(false);
   const [, setHistoryTick] = useState(0);
   const playerRef = useRef<PlayerRef | null>(null);
   const fpsRef = useRef(24);
@@ -202,7 +203,7 @@ export function App() {
   }
 
   function remember(from: Job) {
-    past.current = [...past.current.slice(-99), { shots: from.shots, edited: from.shots_edited }];
+    past.current = [...past.current.slice(-99), { shots: from.shots, edited: from.shots_edited, style: from.shot_style || "" }];
     future.current = [];
     setHistoryTick((n) => n + 1);
   }
@@ -211,7 +212,7 @@ export function App() {
     if (!job || busyPhase(job.phase)) return;
     const id = job.id;
     if (record) remember(job);
-    setJob((cur) => (cur && cur.id === id ? { ...cur, shots: toShots(segs), shots_edited: true } : cur));
+    setJob((cur) => (cur && cur.id === id ? { ...cur, shots: toShots(segs), shots_edited: true, shot_style: "" } : cur));
     setSelected(pick);
     setErr("");
     setNote(message);
@@ -224,9 +225,13 @@ export function App() {
     const to = dir === "undo" ? future : past;
     const snap = from.current.pop();
     if (!snap) return;
-    to.current.push({ shots: job.shots, edited: job.shots_edited });
+    to.current.push({ shots: job.shots, edited: job.shots_edited, style: job.shot_style || "" });
     setHistoryTick((n) => n + 1);
     const message = dir === "undo" ? "Undid the last shot change." : "Redid the shot change.";
+    if (snap.style) {
+      applyStyle(snap.style, false);
+      return;
+    }
     if (snap.edited) {
       commitShots(toSegs(snap.shots), -1, message, false);
       return;
@@ -265,6 +270,27 @@ export function App() {
     setSelected(-1);
     setNote("Back to the auto cut.");
     persist(id, () => api.resetShots(id));
+  }
+
+  function applyStyle(style: string, record = true) {
+    if (!job || busyPhase(job.phase) || cutting) return;
+    const name = cutStyles.find((row) => row.id === style)?.name || style;
+    const id = job.id;
+    if (record) remember(job);
+    setSelected(-1);
+    setErr("");
+    setNote("Recutting as " + name + "…");
+    setCutting(true);
+    persist(id, () =>
+      api.applyStyle(id, style).then((next) => {
+        setCutting(false);
+        setNote(name + " · " + next.shots.length + " shots.");
+        return next;
+      }).catch((e) => {
+        setCutting(false);
+        throw e;
+      }),
+    );
   }
 
   useEffect(() => {
@@ -528,7 +554,18 @@ export function App() {
           </div>
           <Characters job={job} busy={busy} onPick={(host, files) => void changeCharacter(host, files)} onReset={(host) => void useStandard(host)} />
           <h2>Shots</h2>
-          <p className="hint">Drag a camera onto the Cut row, or click one to add it at the playhead.</p>
+          <p className="hint">A style recuts the whole episode. Drag a camera onto the Cut row, or click one to add it at the playhead.</p>
+          <div className="cut-styles" role="group" aria-label="Automatic cut styles">
+            {cutStyles.map((row) => {
+              const on = job.shot_style === row.id;
+              return (
+                <button key={row.id} type="button" className={"cut-style" + (on ? " on" : "")} disabled={busy || cutting} onClick={() => { if (!on) applyStyle(row.id); }}>
+                  <b>{row.name}</b>
+                  <small>{row.blurb}</small>
+                </button>
+              );
+            })}
+          </div>
           <div className="segmented fill" role="group" aria-label="Move for new shots">
             {["static", "push", "drift"].map((m) => (
               <button key={m} type="button" className={"seg " + (newMove === m ? "on" : "")} onClick={() => setNewMove(m)}>

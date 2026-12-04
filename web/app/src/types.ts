@@ -31,6 +31,7 @@ export type Job = {
   created: number;
   shots_edited: boolean;
   shots_rev: number;
+  shot_style: string;
   preview_stale: boolean;
   export_stale: boolean;
   cast: Record<Host, { name: string } | null>;

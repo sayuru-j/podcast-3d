@@ -33,6 +33,12 @@ export const api = {
       body: JSON.stringify({ shots }),
     }).then((r) => read<Job>(r)),
   resetShots: (id: string) => fetch("/api/jobs/" + id + "/shots", { method: "DELETE" }).then((r) => read<Job>(r)),
+  applyStyle: (id: string, style: string) =>
+    fetch("/api/jobs/" + id + "/style", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ style }),
+    }).then((r) => read<Job>(r)),
   setCharacter: (id: string, host: Host, files: File[]) => {
     const body = new FormData();
     for (const file of files) body.append("files", file, file.name);

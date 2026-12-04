@@ -3,6 +3,14 @@ import type { Job } from "./types";
 export type Shot = Job["shots"][number];
 
 // Mirrors the camera rig in scripts/build_scene.py (lenses) and the moves in scripts/render_chunk.py.
+// Whole-episode cuts. The desk rebuilds the shot list from the two voices.
+export const cutStyles = [
+  { id: "podcast", name: "Podcast", blurb: "Locked-off. A two-shot, then a medium shot of whoever is talking." },
+  { id: "cinematic", name: "Cinematic", blurb: "Shorter cuts, over-the-shoulder angles, and slow pushes." },
+  { id: "interview", name: "Interview", blurb: "Stays close on the person speaking." },
+  { id: "wide", name: "Wide", blurb: "Holds the wide shot and the two-shot." },
+];
+
 export const shotTypes = [
   { name: "Wide", cams: "Whole set", lens: 40, shows: "Both hosts and the desk. Every cut opens on a slow push-in for its first 3 seconds." },
   { name: "Two-shot", cams: "Both hosts", lens: 38, shows: "Both hosts from a low angle, with the feet kept in frame." },
