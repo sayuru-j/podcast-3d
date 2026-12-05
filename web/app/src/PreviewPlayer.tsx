@@ -2,8 +2,7 @@ import { Player, type PlayerRef } from "@remotion/player";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { AbsoluteFill, Html5Video } from "remotion";
 
-const WIDTH = 1280;
-const HEIGHT = 720;
+const SIZES = { "16x9": [1280, 720], "1x1": [720, 720], "9x16": [720, 1280] } as const;
 
 function Clip({ src }: { src: string }) {
   return (
@@ -15,8 +14,9 @@ function Clip({ src }: { src: string }) {
 
 // The preview plays on a frame clock at the project's frame rate, so the timeline playhead and the
 // player always agree on the exact frame.
-export function PreviewPlayer({ src, fps, startAt, playerRef }: {
+export function PreviewPlayer({ src, fps, startAt, playerRef, aspect = "16x9" }: {
   src: string;
+  aspect?: "16x9" | "1x1" | "9x16";
   fps: number;
   startAt: number;
   playerRef: RefObject<PlayerRef | null>;
@@ -47,8 +47,8 @@ export function PreviewPlayer({ src, fps, startAt, playerRef }: {
       component={Clip}
       inputProps={{ src }}
       durationInFrames={frames}
-      compositionWidth={WIDTH}
-      compositionHeight={HEIGHT}
+      compositionWidth={SIZES[aspect][0]}
+      compositionHeight={SIZES[aspect][1]}
       fps={fps}
       initialFrame={Math.min(first.current, frames - 1)}
       // The desk's transport bar and timeline own the clock, the play button and the scrubbing,
@@ -60,7 +60,7 @@ export function PreviewPlayer({ src, fps, startAt, playerRef }: {
       spaceKeyToPlayOrPause={false}
       acknowledgeRemotionLicense
       // Same 16:9 fit as the still viewer. Inline, because the player's own inline width would win over the stylesheet.
-      style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
+      style={{ width: `min(100cqw, calc(100cqh * ${SIZES[aspect][0]} / ${SIZES[aspect][1]}))` }}
     />
   );
 }

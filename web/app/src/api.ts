@@ -1,4 +1,6 @@
-import type { Host, Job, Look, Preset } from "./types";
+import type { Aspect, CaptionCue, Host, HostNames, Job, Look, Performance, Preset, Titles } from "./types";
+import { hostNamesOf } from "./types";
+import { shortCamName } from "./shots";
 
 async function read<T>(res: Response): Promise<T> {
   const data = (await res.json()) as T & { error?: string };
@@ -25,8 +27,14 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title }),
     }).then((r) => read<Job>(r)),
+  renameHosts: (id: string, names: HostNames) =>
+    fetch("/api/jobs/" + id + "/hosts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(names),
+    }).then((r) => read<Job>(r)),
   deleteJob: (id: string) => fetch("/api/jobs/" + id, { method: "DELETE" }).then((r) => read<{ ok: boolean }>(r)),
-  saveShots: (id: string, shots: { cam: string; move: string; t0: number }[]) =>
+  saveShots: (id: string, shots: { cam: string; move: string; t0: number; move_speed?: number; hold?: boolean; punch?: number[] }[]) =>
     fetch("/api/jobs/" + id + "/shots", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -46,36 +54,65 @@ export const api = {
   },
   resetCharacter: (id: string, host: Host) =>
     fetch("/api/jobs/" + id + "/cast/" + host, { method: "DELETE" }).then((r) => read<Job>(r)),
-  create: (title: string, jotha: File, hez: File) => {
+  create: (title: string, jotha: File, hez: File, hosts?: { jotha?: string; hez?: string }) => {
     const body = new FormData();
     body.append("title", title);
     body.append("jotha", jotha, jotha.name);
     body.append("hez", hez, hez.name);
+    if (hosts?.jotha) body.append("jotha_host", hosts.jotha);
+    if (hosts?.hez) body.append("hez_host", hosts.hez);
     return fetch("/api/jobs", { method: "POST", body }).then((r) => read<Job>(r));
   },
-  still: (id: string, seconds: number) =>
+  still: (id: string, seconds: number, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/still", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ seconds, samples: 16 }),
+      body: JSON.stringify({ seconds, samples: 16, aspect }),
     }).then((r) => read<Job>(r)),
-  lookStill: (id: string, look: Look, seconds: number) =>
+  lookStill: (id: string, look: Look, seconds: number, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/look", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...look, seconds, samples: 16 }),
+      body: JSON.stringify({ ...look, seconds, samples: 16, aspect }),
     }).then((r) => read<Job>(r)),
-  preview: (id: string, seconds: number) =>
+  preview: (id: string, seconds: number, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ seconds }),
+      body: JSON.stringify({ seconds, aspect }),
     }).then((r) => read<Job>(r)),
-  exportJob: (id: string, res: string, samples: number, seconds: number, cycles: boolean) =>
+  exportJob: (id: string, res: string, samples: number, seconds: number, cycles: boolean, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/export", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ res, samples, seconds, cycles }),
+      body: JSON.stringify({ res, samples, seconds, cycles, aspect }),
+    }).then((r) => read<Job>(r)),
+  setPerformance: (id: string, knobs: Partial<Performance>) =>
+    fetch("/api/jobs/" + id + "/performance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(knobs),
+    }).then((r) => read<Job>(r)),
+  setTitles: (id: string, titles: Partial<Titles>) =>
+    fetch("/api/jobs/" + id + "/titles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(titles),
+    }).then((r) => read<Job>(r)),
+  // Send either the cue list or a pasted block ("0:05 Hello" / "0:05-0:09 Hello" / "5.5 Hello" per line).
+  setCaptions: (id: string, input: { captions: CaptionCue[] } | { paste: string }) =>
+    fetch("/api/jobs/" + id + "/captions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }).then((r) => read<Job>(r)),
+  cancelJob: (id: string) =>
+    fetch("/api/jobs/" + id + "/cancel", { method: "POST" }).then((r) => read<Job>(r)),
+  punchAt: (id: string, seconds: number) =>
+    fetch("/api/jobs/" + id + "/punch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seconds }),
     }).then((r) => read<Job>(r)),
 };
 
@@ -89,5 +126,5 @@ export function clock(t: number) {
 export function shotAt(job: Job, t: number) {
   const hit = job.shots.find((s) => t >= s.t0 && t < s.t1) || job.shots[job.shots.length - 1];
   if (!hit) return "";
-  return hit.cam.replace("Cam", "").replace("_", " ") + " · " + hit.move;
+  return shortCamName(hit.cam, hostNamesOf(job)) + " · " + hit.move;
 }

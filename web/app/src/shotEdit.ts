@@ -7,14 +7,32 @@ export const MIN_SHOT = 0.5;
 export const NEW_SHOT = 2;
 export const CAM_MIME = "application/x-podcast3d-camera";
 
-export type Seg = { cam: string; move: string; t0: number; t1: number; fresh?: boolean };
+export type Seg = {
+  cam: string;
+  move: string;
+  t0: number;
+  t1: number;
+  fresh?: boolean;
+  move_speed?: number;
+  hold?: boolean;
+  punch?: number[];       // seconds, absolute
+};
+
+// Keeps the per-shot settings that are not the default, so a trim or a move does not lose them.
+function extras(s: Seg): Pick<Seg, "move_speed" | "hold" | "punch"> {
+  const out: Pick<Seg, "move_speed" | "hold" | "punch"> = {};
+  if (s.move_speed !== undefined && Math.abs(s.move_speed - 1) > 1e-6) out.move_speed = s.move_speed;
+  if (s.hold) out.hold = true;
+  if (s.punch && s.punch.length) out.punch = [...s.punch];
+  return out;
+}
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number) => Math.round(n * 1000) / 1000;
 export const snap = (n: number) => Math.round(n * 10) / 10;
 
 export function toSegs(shots: Job["shots"]): Seg[] {
-  return shots.map(({ cam, move, t0, t1 }) => ({ cam, move, t0, t1 }));
+  return shots.map((s) => ({ cam: s.cam, move: s.move, t0: s.t0, t1: s.t1, ...extras(s) }));
 }
 
 export function subjectOf(cam: string) {
@@ -23,11 +41,23 @@ export function subjectOf(cam: string) {
 }
 
 export function toShots(segs: Seg[]): Job["shots"] {
-  return segs.map((s) => ({ cam: s.cam, move: s.move, subject: subjectOf(s.cam), holder: null, t0: s.t0, t1: s.t1 }));
+  return segs.map((s) => ({
+    cam: s.cam, move: s.move, subject: subjectOf(s.cam), holder: null, t0: s.t0, t1: s.t1,
+    move_speed: s.move_speed ?? 1, hold: !!s.hold, punch: (s.punch || []).filter((p) => p >= s.t0 && p < s.t1),
+  }));
 }
 
 export function toEdits(segs: Seg[]) {
-  return segs.map((s) => ({ cam: s.cam, move: s.move, t0: round(s.t0) }));
+  return segs.map((s) => {
+    const row: { cam: string; move: string; t0: number; move_speed?: number; hold?: boolean; punch?: number[] } = {
+      cam: s.cam, move: s.move, t0: round(s.t0),
+    };
+    if (s.move_speed !== undefined) row.move_speed = s.move_speed;
+    if (s.hold !== undefined) row.hold = s.hold;
+    // Only punches that still sit inside the shot; one that a trim pushed out is dropped.
+    if (s.punch) row.punch = s.punch.filter((p) => p >= s.t0 - 1e-6 && p < s.t1);
+    return row;
+  });
 }
 
 // Where a new shot lands when dropped with its start at `at`.
@@ -53,7 +83,7 @@ function tidy(segs: Seg[], total: number) {
   out[0] = { ...out[0], t0: 0 };
   out[out.length - 1] = { ...out[out.length - 1], t1: total };
   const fresh = out.findIndex((s) => s.fresh);
-  return { segs: out.map(({ cam, move, t0, t1 }) => ({ cam, move, t0: round(t0), t1: round(t1) })), index: fresh };
+  return { segs: out.map((s) => ({ cam: s.cam, move: s.move, t0: round(s.t0), t1: round(s.t1), ...extras(s) })), index: fresh };
 }
 
 export function insertShot(segs: Seg[], cam: string, move: string, at: number, total: number) {
@@ -90,7 +120,7 @@ export function removeShot(segs: Seg[], i: number, total: number) {
   return { segs: next.segs, index: Math.min(i, next.segs.length - 1) };
 }
 
-export function patchShot(segs: Seg[], i: number, patch: Partial<Pick<Seg, "cam" | "move">>) {
+export function patchShot(segs: Seg[], i: number, patch: Partial<Pick<Seg, "cam" | "move" | "move_speed" | "hold" | "punch">>) {
   return segs.map((s, k) => (k === i ? { ...s, ...patch } : s));
 }
 

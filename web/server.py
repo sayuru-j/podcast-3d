@@ -26,16 +26,18 @@ DIST = os.path.join(WEB, "app", "dist")
 JOBS = os.path.join(ROOT, "work", "ui")
 LOOK_PATH = os.path.join(JOBS, "look.json")
 PRESETS_PATH = os.path.join(JOBS, "presets.json")
-DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0}
+DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1}
+# Performance knobs (0..1) forwarded to render_chunk.py / run_episode.py.
+DEFAULT_PERFORMANCE = {"jaw": 0.55, "gesture": 1.0, "look_partner": 0.5, "blink": 1.0}
 # Looks that ship with the desk. They list ahead of the saved ones and cannot be removed or overwritten.
 BUILTIN_PRESETS = [
-    {"id": "d0000001", "name": "Studio Default", "key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0},
-    {"id": "d0000002", "name": "Warm Evening", "key": 260.0, "graze": 900.0, "sides": 500.0, "amber": 1400.0, "exposure": 0.1},
-    {"id": "d0000003", "name": "Cool Teal", "key": 300.0, "graze": 3400.0, "sides": 900.0, "amber": 260.0, "exposure": -0.1},
-    {"id": "d0000004", "name": "Clean Bright", "key": 650.0, "graze": 1500.0, "sides": 1100.0, "amber": 500.0, "exposure": 0.4},
-    {"id": "d0000005", "name": "Moody Noir", "key": 150.0, "graze": 600.0, "sides": 160.0, "amber": 300.0, "exposure": -0.5},
-    {"id": "d0000006", "name": "Spotlight Desk", "key": 560.0, "graze": 400.0, "sides": 120.0, "amber": 900.0, "exposure": -0.2},
-    {"id": "d0000007", "name": "Soft Even", "key": 380.0, "graze": 1800.0, "sides": 1300.0, "amber": 900.0, "exposure": 0.2},
+    {"id": "d0000001", "name": "Studio Default", "key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0, "props": 1},
+    {"id": "d0000002", "name": "Warm Evening", "key": 260.0, "graze": 900.0, "sides": 500.0, "amber": 1400.0, "exposure": 0.1, "cove": 0, "props": 1},
+    {"id": "d0000003", "name": "Cool Teal", "key": 300.0, "graze": 3400.0, "sides": 900.0, "amber": 260.0, "exposure": -0.1, "cove": 0, "props": 1},
+    {"id": "d0000004", "name": "Clean Bright", "key": 650.0, "graze": 1500.0, "sides": 1100.0, "amber": 500.0, "exposure": 0.4, "cove": 0, "props": 1},
+    {"id": "d0000005", "name": "Moody Noir", "key": 150.0, "graze": 600.0, "sides": 160.0, "amber": 300.0, "exposure": -0.5, "cove": 0, "props": 1},
+    {"id": "d0000006", "name": "Spotlight Desk", "key": 560.0, "graze": 400.0, "sides": 120.0, "amber": 900.0, "exposure": -0.2, "cove": 0, "props": 1},
+    {"id": "d0000007", "name": "Soft Even", "key": 380.0, "graze": 1800.0, "sides": 1300.0, "amber": 900.0, "exposure": 0.2, "cove": 0, "props": 1},
 ]
 BUILTIN_IDS = {row["id"] for row in BUILTIN_PRESETS}
 RENDERS = os.path.join(ROOT, "renders", "ui")
@@ -46,7 +48,14 @@ CAMS = ["CamWide", "CamTwo", "CamCU_Jotha", "CamCU_Hez", "CamMCU_Jotha", "CamMCU
 MOVES = ("static", "push", "drift")
 SHOT_STYLES = ("podcast", "cinematic", "interview", "wide")
 MIN_SHOT_FRAMES = 6
+EXPORT_RES = {"960x540", "1280x720", "1920x1080", "1080x1080", "1080x1920"}
+PREVIEW_RES = {"16x9": "640x360", "1x1": "540x540", "9x16": "360x640"}
+STILL_RES = {"16x9": "1280x720", "1x1": "720x720", "9x16": "720x1280"}
+EXPORT_DEFAULT = {"16x9": "1280x720", "1x1": "1080x1080", "9x16": "1080x1920"}
+ASPECT_OF = {"960x540": "16x9", "1280x720": "16x9", "1920x1080": "16x9", "1080x1080": "1x1", "1080x1920": "9x16"}
+MOVE_SPEED_RANGE = (0.25, 4.0)
 TAGS = ("Jotha", "Hez")
+DEFAULT_HOST_NAMES = {"Jotha": "Host A", "Hez": "Host B"}
 MAX_CAST_BYTES = 400 * 1024 * 1024
 MASTER_BLEND = os.path.join(ROOT, "scene", "caplanthe.blend")
 
@@ -59,6 +68,58 @@ BLENDER = next((p for p in (
 _lock = threading.Lock()
 _jobs = {}          # id -> dict
 _render = None      # subprocess.Popen currently using the GPU
+_render_job_id = None   # id of the job that owns _render
+_cancelled = set()  # job ids whose current render was cancelled from the desk
+
+
+def _release_render():
+    """Give the GPU back. Never call this while holding _lock."""
+    global _render, _render_job_id
+    with _lock:
+        _render = None
+        _render_job_id = None
+
+
+def _kill_proc(proc):
+    """Stop a render process and its Blender children."""
+    if not hasattr(proc, "terminate"):
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+
+
+def _cancel_render(job):
+    """Stop the render this job owns. Returns False when it is not the one running."""
+    with _lock:
+        if _render is None or _render_job_id != job["id"]:
+            return False
+        _cancelled.add(job["id"])
+        proc = _render
+    job["progress"] = "cancelling"
+    _kill_proc(proc)                       # a placeholder (True) has no process yet; _read_log stops it on arrival
+    return True
+
+
+def _finish_cancel(job):
+    """When this job was cancelled, return it to the analyzed state and report True."""
+    with _lock:
+        if job["id"] not in _cancelled:
+            return False
+        _cancelled.discard(job["id"])
+    job["phase"] = "analyzed"
+    job["progress"] = "cancelled"
+    job["progress_pct"] = 0
+    job["error"] = ""
+    job["eta_seconds"] = None
+    _save(job)
+    return True
 
 
 def _meta_path(job_id):
@@ -73,6 +134,281 @@ def _save(job):
         json.dump(data, fh, indent=1)
 
 
+def _clean_host_name(value, fallback):
+    name = " ".join(str(value or "").split())[:40]
+    return name or fallback
+
+
+def _stem_host_name(filename, fallback):
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    stem = " ".join(stem.replace("_", " ").replace("-", " ").split())[:40]
+    return stem or fallback
+
+
+def _host_names(job):
+    """Display names for the two seats. Pipeline tags stay Jotha/Hez; the desk shows these instead."""
+    raw = job.get("host_names") if isinstance(job.get("host_names"), dict) else {}
+    return {
+        tag: _clean_host_name(raw.get(tag), DEFAULT_HOST_NAMES[tag])
+        for tag in TAGS
+    }
+
+
+def _set_host_names(job, body):
+    if not isinstance(body, dict):
+        raise ValueError("send both host names as JSON")
+    current = _host_names(job)
+    next_names = {}
+    for tag in TAGS:
+        if tag in body:
+            next_names[tag] = _clean_host_name(body.get(tag), DEFAULT_HOST_NAMES[tag])
+        else:
+            next_names[tag] = current[tag]
+    if not next_names["Jotha"] or not next_names["Hez"]:
+        raise ValueError("each host needs a name")
+    if next_names != current:
+        job["titles_rev"] = time.time()       # lower-thirds carry the host names
+    job["host_names"] = next_names
+    _save(job)
+    return _public(job)
+
+
+# ---- performance, titles, captions -------------------------------------------------------------------------------
+
+def _clamp_performance(body):
+    body = body if isinstance(body, dict) else {}
+    out = {}
+    for key, default in DEFAULT_PERFORMANCE.items():
+        try:
+            value = float(body.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        if not math.isfinite(value):
+            value = default
+        out[key] = round(max(0.0, min(1.0, value)), 3)
+    return out
+
+
+def _performance(job):
+    raw = job.get("performance") if isinstance(job.get("performance"), dict) else {}
+    return _clamp_performance({**DEFAULT_PERFORMANCE, **raw})
+
+
+def _set_performance(job, body):
+    if not isinstance(body, dict):
+        raise ValueError("send the performance knobs as JSON")
+    job["performance"] = _clamp_performance({**_performance(job), **{k: v for k, v in body.items() if k in DEFAULT_PERFORMANCE}})
+    job["performance_rev"] = time.time()
+    _save(job)
+    return _public(job)
+
+
+def _perf_chunk_args(job):
+    perf = _performance(job)
+    return [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
+
+
+def _aspect_of(res):
+    return ASPECT_OF.get(res) or _aspect_from_size(res)
+
+
+def _aspect_from_size(res):
+    """Aspect for any WxH (the preview and still sizes are not in ASPECT_OF)."""
+    try:
+        w, h = (int(x) for x in str(res).lower().split("x"))
+    except ValueError:
+        return "16x9"
+    return "1x1" if w == h else "9x16" if h > w else "16x9"
+
+
+def _job_aspect(job, body=None):
+    """Aspect from the request body, else the one saved on the job, else 16x9."""
+    for source in (body if isinstance(body, dict) else {}, job):
+        if source.get("aspect") in PREVIEW_RES:
+            return source["aspect"]
+    return "16x9"
+
+
+def _default_titles(job):
+    # Intro, outro and lower-thirds stay off until the user turns them on.
+    return {"intro": "", "outro": "", "lower_thirds": False}
+
+
+def _clean_title(value):
+    return " ".join(str(value or "").split())[:80]
+
+
+def _titles(job):
+    out = _default_titles(job)
+    raw = job.get("titles") if isinstance(job.get("titles"), dict) else {}
+    for key in ("intro", "outro"):
+        if key in raw:
+            out[key] = _clean_title(raw[key])
+    if "lower_thirds" in raw:
+        out["lower_thirds"] = bool(raw["lower_thirds"])
+    return out
+
+
+def _set_titles(job, body):
+    if not isinstance(body, dict):
+        raise ValueError("send the titles as JSON")
+    current = _titles(job)
+    for key in ("intro", "outro"):
+        if key in body:
+            current[key] = _clean_title(body[key])
+    if "lower_thirds" in body:
+        current["lower_thirds"] = bool(body["lower_thirds"])
+    job["titles"] = current
+    job["titles_rev"] = time.time()
+    _save(job)
+    return _public(job)
+
+
+def _captions_path(job):
+    return os.path.join(JOBS, job["id"], "captions.json")
+
+
+def _captions(job):
+    if isinstance(job.get("captions"), list):
+        return job["captions"]
+    try:
+        with open(_captions_path(job), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _set_captions(job, items):
+    if not isinstance(items, list):
+        raise ValueError("send the captions as a list")
+    if len(items) > 600:
+        raise ValueError("600 captions is the limit")
+    total = float(job.get("seconds") or 0)
+    rows = []
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"caption {n} needs a start, an end and text")
+        try:
+            t0, t1 = float(item.get("t0")), float(item.get("t1"))
+        except (TypeError, ValueError):
+            raise ValueError(f"caption {n} needs a start and an end time")
+        text = " ".join(str(item.get("text") or "").split())[:200]
+        if not (math.isfinite(t0) and math.isfinite(t1)) or t0 < 0 or t1 <= t0:
+            raise ValueError(f"caption {n}: the end must come after the start")
+        if not text:
+            raise ValueError(f"caption {n} has no text")
+        if total and t0 >= total:
+            continue                      # starts after the cut ends
+        rows.append({"t0": round(t0, 2), "t1": round(min(t1, total) if total else t1, 2), "text": text})
+    rows.sort(key=lambda row: row["t0"])
+    job["captions"] = rows
+    job["titles_rev"] = time.time()
+    os.makedirs(os.path.join(JOBS, job["id"]), exist_ok=True)
+    with open(_captions_path(job), "w", encoding="utf-8") as fh:
+        json.dump(rows, fh, indent=1)
+    _save(job)
+    return _public(job)
+
+
+_TIME = r"(?:\d+:)?\d+:\d{1,2}(?:\.\d+)?|\d+(?:\.\d+)?"
+_CAPTION_LINE = re.compile(rf"^\s*\[?({_TIME})(?:\s*[-\u2013\u2014]\s*({_TIME}))?\]?[\s:]+(\S.*?)\s*$")
+CAPTION_HOLD = 4.0      # seconds a start-only cue stays up unless the next cue comes first
+
+
+def _clock_seconds(token):
+    seconds = 0.0
+    for part in token.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def _parse_caption_paste(text, total=None):
+    """Lines like `1:05 text`, `1:05-1:09 text` or `65.5 text` -> [{t0, t1, text}]. A cue without an end
+    ends when the next cue starts, or after four seconds."""
+    cues = []
+    for n, line in enumerate(str(text or "").splitlines(), 1):
+        if not line.strip():
+            continue
+        hit = _CAPTION_LINE.match(line)
+        if not hit:
+            raise ValueError(f"line {n} needs a time first, like 0:05 Hello")
+        t0 = _clock_seconds(hit.group(1))
+        t1 = _clock_seconds(hit.group(2)) if hit.group(2) else None
+        if t1 is not None and t1 <= t0:
+            raise ValueError(f"line {n}: the end must come after the start")
+        cues.append({"t0": t0, "t1": t1, "text": hit.group(3)})
+    cues.sort(key=lambda cue: cue["t0"])
+    for i, cue in enumerate(cues):
+        if cue["t1"] is None:
+            nxt = cues[i + 1]["t0"] if i + 1 < len(cues) else None
+            cue["t1"] = min(cue["t0"] + CAPTION_HOLD, nxt) if nxt is not None and nxt > cue["t0"] else cue["t0"] + CAPTION_HOLD
+        if total:
+            cue["t1"] = min(cue["t1"], float(total))
+    return [cue for cue in cues if cue["t1"] > cue["t0"]]
+
+
+def _post_captions(job, body):
+    """Body is {captions: [...]} or {paste: "0:05 text\n..."}."""
+    if not isinstance(body, dict):
+        raise ValueError("send the captions as JSON")
+    if "paste" in body:
+        return _set_captions(job, _parse_caption_paste(body.get("paste"), job.get("seconds")))
+    return _set_captions(job, body.get("captions"))
+
+
+def _write_titles_ass(job, res, frames=None):
+    """Write the ASS file (intro/outro, host lower-thirds, captions) with scripts/make_titles.py.
+    Returns its path, or "" when there is nothing to show."""
+    titles, captions = _titles(job), _captions(job)
+    if not (titles["intro"] or titles["outro"] or titles["lower_thirds"] or captions):
+        return ""
+    paths = _plan_paths(job)
+    shots = paths["edit_edl"] if os.path.isfile(paths["edit_edl"]) else paths["auto_edl"]
+    out = os.path.join(JOBS, job["id"], "titles.ass")
+    names = _host_names(job)
+    cfg = {
+        "out": out, "res": res, "fps": int(job.get("fps") or 24),
+        "frames": int(frames if frames else job.get("frames") or 0),
+        "intro": titles["intro"], "outro": titles["outro"], "lower_thirds": titles["lower_thirds"],
+        "hosts": {tag: names[tag] for tag in TAGS},
+        "shots": shots if os.path.isfile(shots) else [],
+        "captions": captions,
+    }
+    proc = subprocess.run([sys.executable, os.path.join("scripts", "make_titles.py"), "--stdin"],
+                          cwd=ROOT, input=json.dumps(cfg), capture_output=True, text=True)
+    if proc.returncode != 0 or not os.path.isfile(out):
+        raise RuntimeError((proc.stderr or proc.stdout or "could not write the titles").strip()[-400:])
+    return out
+
+
+def _output_info(job, kind):
+    ext = "png" if kind == "still" else "mp4"
+    path = os.path.join(RENDERS, f"{job['id']}-{kind}.{ext}")
+    if not os.path.isfile(path):
+        return None
+    return {"path": os.path.basename(path), "mtime": os.path.getmtime(path), "kind": kind}
+
+
+def _note_output(job, kind):
+    info = _output_info(job, kind)
+    if info:
+        outputs = dict(job.get("last_outputs") or {})
+        outputs[kind] = info
+        job["last_outputs"] = outputs
+
+
+def _last_outputs(job):
+    """What the desk lists as the latest files. The file on disk is the truth (it may have been removed);
+    job["last_outputs"] keeps the record written when a render finished."""
+    out = {}
+    for kind in ("still", "preview", "export"):
+        info = _output_info(job, kind)
+        if info:
+            out[kind] = info
+    return out
+
+
 def _public(job):
     out = {k: job.get(k) for k in (
         "id", "jotha_name", "hez_name", "seconds", "fps", "frames", "shots",
@@ -82,6 +418,7 @@ def _public(job):
     )}
     stem = os.path.splitext(job.get("jotha_name") or "cut")[0]
     out["title"] = " ".join(str(job.get("title") or stem).split())[:60] or stem
+    out["host_names"] = _host_names(job)
     out["log_tail"] = job.get("log", [])[-20:]
     out["shots_edited"] = bool(job.get("shots_edited"))
     out["shots_rev"] = float(job.get("shots_rev") or 0)
@@ -91,12 +428,24 @@ def _public(job):
     out["cast"] = {tag: ({"name": entry.get("name") or "custom.fbx"} if entry else None) for tag, entry in _cast_map(job).items()}
     out["cast_rev"] = float(job.get("cast_rev") or 0)
     out["look"] = _cast_look(job)
+    out["performance"] = _performance(job)
+    out["titles"] = _titles(job)
+    out["captions"] = _captions(job)
+    out["titles_rev"] = float(job.get("titles_rev") or 0)
+    out["performance_rev"] = float(job.get("performance_rev") or 0)
+    out["aspect"] = job.get("aspect") or "16x9"
+    out["format_res"] = job.get("format_res") or ""
+    busy = job.get("phase") in ("previewing", "exporting", "stilling")
+    eta = job.get("eta_seconds")
+    out["eta_seconds"] = int(eta) if busy and isinstance(eta, (int, float)) and eta >= 0 else None
+    out["last_outputs"] = _last_outputs(job)
     return out
 
 
 def _older_than_shots(job, kind):
-    """True when a rendered movie was made before the last hand edit of the shots or the last character change."""
-    rev = max(float(job.get("shots_rev") or 0), float(job.get("cast_rev") or 0))
+    """True when a rendered movie was made before the last hand edit of the shots, the last character change,
+    or the last change to the titles, captions or performance knobs."""
+    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev"))
     path = os.path.join(RENDERS, f"{job['id']}-{kind}.mp4")
     return bool(rev) and os.path.isfile(path) and os.path.getmtime(path) < rev
 
@@ -117,6 +466,7 @@ def _load_existing():
         if job.get("phase") in ("previewing", "exporting", "stilling", "casting"):
             job["phase"] = "analyzed"
             job["progress"] = "render was interrupted"
+        job["eta_seconds"] = None
         job["preview_ready"] = os.path.isfile(os.path.join(RENDERS, f"{name}-preview.mp4"))
         job["export_ready"] = os.path.isfile(os.path.join(RENDERS, f"{name}-export.mp4"))
         job["still_ready"] = os.path.isfile(os.path.join(RENDERS, f"{name}-still.png"))
@@ -147,8 +497,27 @@ def _analyze(job):
     job["progress"] = f"{len(job['shots'])} shots, {job['seconds']:.1f}s"
 
 
-def _public_shots(edit):
-    return [{k: s.get(k) for k in ("cam", "move", "subject", "holder", "t0", "t1")} for s in edit["shots"]]
+def _clamp_speed(value):
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(speed):
+        return 1.0
+    return round(max(MOVE_SPEED_RANGE[0], min(MOVE_SPEED_RANGE[1], speed)), 3)
+
+
+def _public_shots(edit, fps=None):
+    """Shots as the desk sees them. `punch` is a list of absolute times in seconds."""
+    fps = int(fps or edit.get("fps") or 24)
+    rows = []
+    for s in edit["shots"]:
+        row = {k: s.get(k) for k in ("cam", "move", "subject", "holder", "t0", "t1")}
+        row["move_speed"] = _clamp_speed(s.get("move_speed") or 1.0)
+        row["hold"] = bool(s.get("hold"))
+        row["punch"] = [round(int(p) / fps, 3) for p in (s.get("punch") or [])]
+        rows.append(row)
+    return rows
 
 
 def _read_edl(path):
@@ -179,7 +548,15 @@ def _edit_shots(job, items):
         raise ValueError("400 shots is the limit")
     paths = _plan_paths(job)
     base = _read_edl(paths["edit_edl"] if os.path.isfile(paths["edit_edl"]) else paths["auto_edl"])
-    punches = {(s["cam"], int(s["start"]), int(s["end"])): list(s.get("punch") or []) for s in base["shots"]}
+    # What the previous edit knew about each shot, so a trim elsewhere keeps its punch, speed and hold.
+    kept = {
+        (s["cam"], int(s["start"]), int(s["end"])): {
+            "punch": list(s.get("punch") or []),
+            "move_speed": _clamp_speed(s.get("move_speed") or 1.0),
+            "hold": bool(s.get("hold")),
+        }
+        for s in base["shots"]
+    }
     rows = []
     for item in items:
         if not isinstance(item, dict):
@@ -195,19 +572,34 @@ def _edit_shots(job, items):
             raise ValueError("each shot needs a start time")
         if not math.isfinite(start):
             raise ValueError("each shot needs a start time")
-        rows.append((start, cam, move))
+        rows.append((start, cam, move, item))
     rows.sort(key=lambda row: row[0])
     starts = [0] + [max(0, min(total, int(round(row[0] * fps)))) for row in rows[1:]]
     ends = starts[1:] + [total]
     shots = []
-    for (_, cam, move), start, end in zip(rows, starts, ends):
+    for (_, cam, move, item), start, end in zip(rows, starts, ends):
         if end - start < MIN_SHOT_FRAMES:
             raise ValueError("a shot cannot be shorter than a quarter of a second")
+        old = kept.get((cam, start, end)) or {"punch": [], "move_speed": 1.0, "hold": False}
+        speed = _clamp_speed(item["move_speed"]) if item.get("move_speed") is not None else old["move_speed"]
+        hold = bool(item["hold"]) if "hold" in item else old["hold"]
+        punch = old["punch"]
+        if "punch" in item or "punch_at" in item or "punch_frames" in item:
+            punch = []
+            for key, scale in (("punch", fps), ("punch_at", fps), ("punch_frames", 1)):
+                raw = item.get(key)
+                for value in (raw if isinstance(raw, list) else [] if raw is None else [raw]):
+                    try:
+                        frame = int(round(float(value) * scale))
+                    except (TypeError, ValueError):
+                        raise ValueError("a punch time must be a number")
+                    punch.append(frame)
         shots.append({
             "cam": cam, "move": move,
             "subject": cam.rsplit("_", 1)[1] if "_" in cam else "both",
             "holder": None, "start": start, "end": end,
-            "punch": [p for p in punches.get((cam, start, end), []) if start <= p < end],
+            "punch": sorted({p for p in punch if start <= p < end}),
+            "move_speed": speed, "hold": hold,
             "t0": round(start / fps, 2), "t1": round(end / fps, 2),
         })
     if not os.path.isfile(paths["auto_perf"]):
@@ -222,12 +614,36 @@ def _edit_shots(job, items):
         os.remove(pending)
         raise RuntimeError((proc.stderr or proc.stdout or "could not write the camera plan").strip()[-400:])
     os.replace(pending, paths["edit_edl"])
-    job["shots"] = _public_shots({"shots": shots})
+    job["shots"] = _public_shots({"shots": shots}, fps)
     job["shots_edited"] = True
     job["shot_style"] = ""
     job["shots_rev"] = time.time()
     job["progress"] = f"{len(shots)} shots (edited)"
     _save(job)
+
+
+def _punch_at(job, seconds):
+    """Add a punch-in at `seconds` to the shot under that time, keeping every other shot setting."""
+    try:
+        at = float(seconds)
+    except (TypeError, ValueError):
+        raise ValueError("send the punch time in seconds")
+    if not math.isfinite(at) or at < 0:
+        raise ValueError("send the punch time in seconds")
+    shots = job.get("shots") or []
+    if not shots:
+        raise ValueError("this project has no shots yet")
+    fps = int(job.get("fps") or 24)
+    frame = max(0, min(int(job.get("frames") or 1) - 1, int(round(at * fps))))
+    hit = next((i for i, s in enumerate(shots) if int(round(s["t0"] * fps)) <= frame < int(round(s["t1"] * fps))), len(shots) - 1)
+    items = []
+    for i, s in enumerate(shots):
+        punch = list(s.get("punch") or [])
+        if i == hit and not any(int(round(p * fps)) == frame for p in punch):
+            punch.append(round(frame / fps, 3))
+        items.append({"cam": s["cam"], "move": s["move"], "t0": s["t0"], "move_speed": s.get("move_speed", 1.0),
+                      "hold": bool(s.get("hold")), "punch": sorted(punch)})
+    _edit_shots(job, items)
 
 
 def _same_cut(a, b):
@@ -239,6 +655,50 @@ def _same_cut(a, b):
         ):
             return False
     return True
+
+
+def _splice_held(new_shots, held, total, fps):
+    """Lay the held shots over a fresh cut. Any new shot that overlaps a held range is cut back (or dropped) so the
+    held shot keeps its camera, move, speed and punches for its whole span; slivers left over are absorbed."""
+    held = sorted(({**s, "start": int(s["start"]), "end": int(s["end"])} for s in held), key=lambda s: s["start"])
+    pieces = []
+    for shot in new_shots:
+        spans = [(int(shot["start"]), int(shot["end"]))]
+        for h in held:
+            cut = []
+            for a, b in spans:
+                if h["end"] <= a or h["start"] >= b:
+                    cut.append((a, b))
+                    continue
+                if a < h["start"]:
+                    cut.append((a, h["start"]))
+                if b > h["end"]:
+                    cut.append((h["end"], b))
+            spans = cut
+        for a, b in spans:
+            pieces.append({**shot, "start": a, "end": b, "hold": False,
+                           "punch": [p for p in (shot.get("punch") or []) if a <= p < b]})
+    rows = [(s, False) for s in pieces] + [(s, True) for s in held]
+    rows.sort(key=lambda row: row[0]["start"])
+    rows = [row for row in rows if row[1] or row[0]["end"] - row[0]["start"] >= MIN_SHOT_FRAMES]
+    for i in range(len(rows) - 1):                 # close the gaps a dropped sliver left
+        (a, a_held), (b, b_held) = rows[i], rows[i + 1]
+        if a["end"] == b["start"]:
+            continue
+        if not a_held:
+            a["end"] = b["start"]
+        elif not b_held:
+            b["start"] = a["end"]
+        else:
+            a["end"] = b["start"]
+    if rows:
+        rows[0][0]["start"] = 0
+        rows[-1][0]["end"] = total
+    out = []
+    for s, _ in rows:
+        s["t0"], s["t1"] = round(s["start"] / fps, 2), round(s["end"] / fps, 2)
+        out.append(s)
+    return out
 
 
 def _apply_style(job, style):
@@ -260,7 +720,16 @@ def _apply_style(job, style):
     edit = _read_edl(pending)
     paths = _plan_paths(job)
     auto = _read_edl(paths["auto_edl"])
-    if _same_cut(edit["shots"], auto["shots"]):
+    # Held shots survive a recut: take them from the current hand edit before it is replaced.
+    held = []
+    if os.path.isfile(paths["edit_edl"]):
+        held = [s for s in _read_edl(paths["edit_edl"])["shots"] if s.get("hold")]
+    if held:
+        edit["shots"] = _splice_held(edit["shots"], held, int(edit.get("frames") or job.get("frames") or 0),
+                                     int(edit.get("fps") or job.get("fps") or 24))
+        with open(pending, "w", encoding="utf-8") as fh:
+            json.dump(edit, fh, indent=1)
+    if not held and _same_cut(edit["shots"], auto["shots"]):
         os.remove(pending)
         if job.get("shots_edited"):
             _reset_shots(job)
@@ -276,7 +745,7 @@ def _apply_style(job, style):
         os.remove(pending)
         raise RuntimeError((applied.stderr or applied.stdout or "could not write the camera plan").strip()[-400:])
     os.replace(pending, paths["edit_edl"])
-    job["shots"] = _public_shots(edit)
+    job["shots"] = _public_shots(edit, edit.get("fps") or job.get("fps"))
     job["shots_edited"] = True
     job["shot_style"] = style
     job["shots_rev"] = time.time()
@@ -390,9 +859,7 @@ def _ensure_cast(job, look=None):
         _run_blender(job, [blend, "--python", os.path.join("scripts", "apply_ref_look.py")], "applying the studio look", 30)
     if rebuilt or look is not None:
         look = look or _cast_look(job) or _load_look()
-        _run_blender(job, [blend, "--python", os.path.join("scripts", "apply_look_knobs.py"), "--",
-                           "--key", str(look["key"]), "--graze", str(look["graze"]), "--sides", str(look["sides"]),
-                           "--amber", str(look["amber"]), "--exposure", str(look["exposure"])], "setting the lights", 36)
+        _run_blender(job, _look_knob_args(blend, look), "setting the lights", 36)
         with open(_cast_look_path(job), "w", encoding="utf-8") as fh:
             json.dump(look, fh)
     if os.path.isfile(blend + "1"):
@@ -406,8 +873,7 @@ def _fail_cast(job, message):
     job["error"] = message
     job["progress"] = "character change failed"
     _save(job)
-    with _lock:
-        _render = None
+    _release_render()
 
 
 def _inspect_model(fbx, report):
@@ -514,44 +980,76 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
     else:
         env.pop("CAPLANTHE_ENGINE", None)
     scene_args = []
-    if _has_custom(job):
-        try:
-            scene_args = ["--scene", _ensure_cast(job)]
-        except Exception as ex:
-            job["phase"] = "analyzed"
-            job["error"] = str(ex)
-            job["progress"] = f"{kind} failed"
-            _save(job)
-            with _lock:
-                _render = None
+    look = _cast_look(job) or _load_look()
+    try:
+        if _has_custom(job):
+            scene_args = ["--scene", _ensure_cast(job, look)]
+        else:
+            sys.path.insert(0, os.path.join(ROOT, "scripts"))
+            import scene_stale
+            why = scene_stale.stale_reason()
+            if why:
+                job["log"] = (job.get("log") or []) + [f"rebuilding scene/caplanthe.blend: {why}"]
+                _run_blender(job, ["--python", os.path.join("scripts", "build_scene.py")],
+                             "rebuilding the scene", 12)
+                _apply_look_to_blend(job, MASTER_BLEND, look, force_layer=True)
+            else:
+                _apply_look_to_blend(job, MASTER_BLEND, look, force_layer=False)
+    except Exception as ex:
+        _release_render()
+        if _finish_cancel(job):
             return
-        job["progress"] = "starting Blender"
-        job["progress_pct"] = 8
+        job["phase"] = "analyzed"
+        job["error"] = str(ex)
+        job["progress"] = f"{kind} failed"
+        _save(job)
+        return
+    job["progress"] = "starting Blender"
+    job["progress_pct"] = max(int(job.get("progress_pct") or 0), 18)
+    _save(job)
     perf = _plan_paths(job)["perf"]
     if not os.path.isfile(perf):
         job["phase"] = "analyzed"
         job["error"] = "this project has no camera cut yet"
         job["progress"] = f"{kind} failed"
         _save(job)
-        with _lock:
-            _render = None
+        _release_render()
+        return
+    span_frames = int(job.get("frames") or 0)
+    if max_seconds:
+        span_frames = min(span_frames, int(math.ceil(float(max_seconds) * int(job.get("fps") or 24))))
+    titles_args = []
+    try:
+        ass = _write_titles_ass(job, res, span_frames)
+        if ass:
+            titles_args = ["--titles", ass]
+    except Exception as ex:
+        job["phase"] = "analyzed"
+        job["error"] = f"could not write the titles: {ex}"
+        job["progress"] = f"{kind} failed"
+        _save(job)
+        _release_render()
         return
     cmd = [sys.executable, "-u", os.path.join("scripts", "run_episode.py"),
            job["jotha_path"], job["hez_path"], out,
-           "--blender", BLENDER, "--res", res, "--samples", str(samples),
+           "--blender", BLENDER, "--res", res, "--aspect", _aspect_of(res), "--samples", str(samples),
            "--jobs", "1", "--chunk", str(chunk), "--max-seconds", str(max_seconds or 0),
-           "--perf", perf] + scene_args
+           "--perf", perf] + _perf_chunk_args(job) + titles_args + scene_args
     try:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     except OSError as ex:
         job["phase"] = "analyzed"
         job["error"] = str(ex)
         _save(job)
-        with _lock:
-            _render = None
+        _release_render()
         return
     with _lock:
         _render = proc
+        stop = job["id"] in _cancelled
+    if stop:
+        _kill_proc(proc)
+    chunk_starts, chunk_times = [], []
+    job["eta_seconds"] = None
     try:
         for raw in proc.stdout:
             line = raw.rstrip()
@@ -564,26 +1062,43 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
             elif line.startswith("render frames"):
                 job["progress"] = line
                 job["progress_pct"] = max(int(job.get("progress_pct") or 0), 22)
+                chunk_starts.append(time.time())
             elif line.startswith("done "):
                 job["chunks_done"] = int(job.get("chunks_done") or 0) + 1
                 total = max(1, int(job.get("chunks_total") or 1))
                 job["progress"] = f"chunk {job['chunks_done']} / {total}"
                 job["progress_pct"] = 22 + int(70 * job["chunks_done"] / total)
+                if chunk_starts:
+                    chunk_times.append(time.time() - chunk_starts.pop(0))
+                if chunk_times:
+                    remaining = max(0, total - job["chunks_done"])
+                    job["eta_seconds"] = int(round(sum(chunk_times) / len(chunk_times) * remaining))
             elif line.startswith("DONE "):
                 job["progress"] = "encoding finished"
                 job["progress_pct"] = 96
+                job["eta_seconds"] = 0
             elif line.startswith("frames="):
                 job["progress"] = line.split(" speaking")[0]
                 job["progress_pct"] = max(int(job.get("progress_pct") or 0), 12)
         code = proc.wait()
     finally:
-        with _lock:
-            _render = None
+        _release_render()
+    job["eta_seconds"] = None
+    if _finish_cancel(job):
+        if os.path.isfile(out):
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+        job["preview_ready" if kind == "preview" else "export_ready"] = False
+        _save(job)
+        return
     if code == 0 and os.path.isfile(out):
         job["phase"] = "analyzed"
         job["progress"] = f"{kind} ready"
         job["progress_pct"] = 100
         job["preview_ready" if kind == "preview" else "export_ready"] = True
+        _note_output(job, kind)
     else:
         job["phase"] = "analyzed"
         tail = "\n".join((job.get("log") or [])[-6:])
@@ -604,7 +1119,19 @@ def _load_look():
         data = {}
     look = dict(DEFAULT_LOOK)
     look.update({k: data.get(k, look[k]) for k in look})
+    try:
+        look["cove"] = max(0.0, min(1.0, float(look["cove"])))
+    except (TypeError, ValueError):
+        look["cove"] = DEFAULT_LOOK["cove"]
+    look["props"] = _props_flag(look["props"])
     return look
+
+
+def _props_flag(value):
+    """1 shows the desk props, 0 clears the desk."""
+    if isinstance(value, str):
+        return 0 if value.strip().lower() in ("0", "false", "no", "off", "") else 1
+    return 1 if value else 0
 
 
 def _clamp_look(body):
@@ -613,13 +1140,17 @@ def _clamp_look(body):
             value = float(body.get(key, DEFAULT_LOOK[key]))
         except (TypeError, ValueError):
             value = DEFAULT_LOOK[key]
-        return max(lo, min(hi, value))
+        if not math.isfinite(value):
+            value = DEFAULT_LOOK[key]
+        return float(max(lo, min(hi, value)))
     return {
         "key": num("key", 0, 800),
         "graze": num("graze", 0, 4000),
         "sides": num("sides", 0, 1600),
         "amber": num("amber", 0, 1600),
         "exposure": num("exposure", -1.5, 1.5),
+        "cove": num("cove", 0, 1),
+        "props": _props_flag(body.get("props", DEFAULT_LOOK["props"])),
     }
 
 
@@ -722,6 +1253,35 @@ def _delete_preset(preset_id):
         return _with_builtin(rows)
 
 
+def _look_knob_args(blend, look):
+    return [blend, "--python", os.path.join("scripts", "apply_look_knobs.py"), "--",
+            "--key", str(look["key"]), "--graze", str(look["graze"]), "--sides", str(look["sides"]),
+            "--amber", str(look["amber"]), "--exposure", str(look["exposure"]),
+            "--cove", str(look.get("cove", 0.0)), "--props", str(_props_flag(look.get("props", 1)))]
+
+
+def _look_lights_missing(job):
+    return any("LOOK missing" in (ln or "") for ln in (job.get("log") or [])[-30:])
+
+
+def _apply_look_to_blend(job, blend, look, force_layer=False):
+    """Put the studio look lights on a blend if needed, then set the Look-panel knobs."""
+    if not os.path.isfile(blend):
+        raise RuntimeError(f"{os.path.basename(blend)} is missing")
+    if force_layer:
+        job["log"] = (job.get("log") or []) + ["restoring the studio look lights"]
+        _run_blender(job, [blend, "--python", os.path.join("scripts", "apply_ref_look.py")],
+                     "applying the studio look", 24)
+    _run_blender(job, _look_knob_args(blend, look), "setting the lights", 32)
+    if _look_lights_missing(job):
+        job["log"] = (job.get("log") or []) + ["look lights were missing; restoring them"]
+        _run_blender(job, [blend, "--python", os.path.join("scripts", "apply_ref_look.py")],
+                     "applying the studio look", 28)
+        _run_blender(job, _look_knob_args(blend, look), "setting the lights", 34)
+        if _look_lights_missing(job):
+            raise RuntimeError("the studio look lights could not be set")
+
+
 def _apply_look(job, look):
     """Write light energies onto the saved scene. Geometry and cameras stay put."""
     if _has_custom(job):
@@ -733,33 +1293,22 @@ def _apply_look(job, look):
     job["log"] = (job.get("log") or []) + ["updating lights on scene/caplanthe.blend"]
     _save(job)
     _save_look(look)
-    blend = os.path.join(ROOT, "scene", "caplanthe.blend")
-    if not os.path.isfile(blend):
-        raise RuntimeError("scene/caplanthe.blend is missing")
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    proc = subprocess.Popen(
-        [BLENDER, "-b", blend, "--python", os.path.join("scripts", "apply_look_knobs.py"), "--",
-         "--key", str(look["key"]), "--graze", str(look["graze"]), "--sides", str(look["sides"]),
-         "--amber", str(look["amber"]), "--exposure", str(look["exposure"])],
-        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    if _read_log(proc, job) != 0:
-        raise RuntimeError("could not update the lights")
+    _apply_look_to_blend(job, MASTER_BLEND, look, force_layer=False)
 
 
-def _look_then_still(job, look, seconds, samples):
-    global _render
+def _look_then_still(job, look, seconds, samples, res=None):
     try:
         _apply_look(job, look)
     except Exception as ex:
+        _release_render()
+        if _finish_cancel(job):
+            return
         job["phase"] = "analyzed"
         job["error"] = str(ex)
         job["progress"] = "look failed"
-        with _lock:
-            _render = None
         _save(job)
         return
-    _render_still(job, seconds, samples)
+    _render_still(job, seconds, samples, look_ready=True, res=res)
 
 
 _SAMPLE = re.compile(r"(\d+)\s*/\s*(\d+)\s*samples", re.I)
@@ -803,6 +1352,9 @@ def _read_log(proc, job):
     global _render
     with _lock:
         _render = proc
+        stop = job["id"] in _cancelled
+    if stop:
+        _kill_proc(proc)
     for raw in proc.stdout:
         line = raw.rstrip()
         if not line:
@@ -811,8 +1363,20 @@ def _read_log(proc, job):
     return proc.wait()
 
 
-def _render_still(job, seconds, samples):
-    global _render
+def _still_res(job, body=None):
+    """Frame size for a still: an allowed size from the request, else its aspect, else the job's size, else 1280x720."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("res") in EXPORT_RES:
+        return body["res"]
+    if body.get("aspect") in STILL_RES:
+        return STILL_RES[body["aspect"]]
+    if job.get("format_res") in EXPORT_RES:
+        return job["format_res"]
+    return "1280x720"
+
+
+def _render_still(job, seconds, samples, look_ready=False, res=None):
+    res = res if res in EXPORT_RES or res in STILL_RES.values() else _still_res(job)
     os.makedirs(RENDERS, exist_ok=True)
     out = os.path.join(RENDERS, f"{job['id']}-still.png")
     fps = int(job.get("fps") or 24)
@@ -825,26 +1389,36 @@ def _render_still(job, seconds, samples):
     job["progress_pct"] = 36 if carried >= 20 else 12
     job["still_seconds"] = frame / fps
     job["error"] = ""
-    job["log"] = []
+    # Keep the look-apply log when Apply and render just ran; otherwise start a fresh still log.
+    if not look_ready:
+        job["log"] = []
     _save(job)
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     try:
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import scene_stale
+        look = _cast_look(job) or _load_look()
         custom = _has_custom(job)
-        blend = _ensure_cast(job) if custom else MASTER_BLEND
-        why = None if custom else scene_stale.stale_reason()
-        if why:
-            job["progress"] = "rebuilding the scene"
-            job["progress_pct"] = max(int(job.get("progress_pct") or 0), 20)
-            job["log"] = [f"rebuilding scene/caplanthe.blend: {why}"]
-            _save(job)
-            proc = subprocess.Popen(
-                _blender_args(["--python", os.path.join("scripts", "build_scene.py")]),
-                cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-            if _read_log(proc, job) != 0:
-                raise RuntimeError("scene rebuild failed")
+        if custom:
+            blend = _ensure_cast(job, None if look_ready else look)
+        else:
+            blend = MASTER_BLEND
+            why = scene_stale.stale_reason()
+            if why:
+                job["progress"] = "rebuilding the scene"
+                job["progress_pct"] = max(int(job.get("progress_pct") or 0), 20)
+                job["log"] = (job.get("log") or []) + [f"rebuilding scene/caplanthe.blend: {why}"]
+                _save(job)
+                proc = subprocess.Popen(
+                    _blender_args(["--python", os.path.join("scripts", "build_scene.py")]),
+                    cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                if _read_log(proc, job) != 0:
+                    raise RuntimeError("scene rebuild failed")
+                look_ready = False
+                _apply_look_to_blend(job, blend, look, force_layer=True)
+            elif not look_ready:
+                _apply_look_to_blend(job, blend, look, force_layer=False)
         perf = os.path.join(JOBS, job["id"], "perf.npz")
         job["progress"] = f"rendering frame {frame} ({frame / fps:.2f}s)"
         job["progress_pct"] = max(int(job.get("progress_pct") or 0), 40)
@@ -852,7 +1426,8 @@ def _render_still(job, seconds, samples):
         proc = subprocess.Popen(
             _blender_args([blend, "--python", os.path.join("scripts", "render_chunk.py"), "--",
                            "--perf", perf, "--start", str(frame), "--end", str(frame + 1),
-                           "--frame", str(frame), "--still", out, "--samples", str(samples), "--res", "1280x720"]),
+                           "--frame", str(frame), "--still", out, "--samples", str(samples), "--res", res,
+                           "--aspect", _aspect_of(res)] + _perf_chunk_args(job)),
             cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         code = _read_log(proc, job)
         if code != 0 or not os.path.isfile(out):
@@ -862,14 +1437,18 @@ def _render_still(job, seconds, samples):
         job["still_rev"] = time.time()
         job["progress"] = f"still ready, {frame / fps:.2f}s"
         job["progress_pct"] = 100
+        _note_output(job, "still")
     except Exception as ex:
+        if _finish_cancel(job):
+            return
         job["phase"] = "analyzed"
         tail = "\n".join((job.get("log") or [])[-6:])
         job["error"] = tail or str(ex)
         job["progress"] = "still failed"
     finally:
+        _release_render()
         with _lock:
-            _render = None
+            _cancelled.discard(job["id"])
     _save(job)
 
 
@@ -906,6 +1485,26 @@ class Handler(BaseHTTPRequestHandler):
         if not job_id or not all(c in "0123456789abcdef" for c in job_id):
             return None
         return _jobs.get(job_id)
+
+    def _job_json(self, job_id, handler, label):
+        """POST a JSON body to handler(job, body); it answers with the public job."""
+        job = self._job(job_id)
+        if not job:
+            self._discard_body()
+            return self._json(404, {"error": "no such job"})
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            self._discard_body()
+            return self._json(400, {"error": f"send {label} as JSON"})
+        try:
+            body = self._read_json()
+        except json.JSONDecodeError:
+            return self._json(400, {"error": f"{label} was not valid JSON"})
+        try:
+            return self._json(200, handler(job, body))
+        except ValueError as ex:
+            return self._json(400, {"error": str(ex)})
+        except (RuntimeError, OSError) as ex:
+            return self._json(500, {"error": str(ex)})
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -947,7 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        global _render
+        global _render, _render_job_id
         path = self.path.split("?", 1)[0]
         if path == "/api/presets":
             try:
@@ -972,6 +1571,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": str(ex)})
             except json.JSONDecodeError:
                 return self._json(400, {"error": "the name was not valid JSON"})
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "hosts":
+            job = self._job(parts[2])
+            if not job:
+                self._discard_body()
+                return self._json(404, {"error": "no such job"})
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._discard_body()
+                return self._json(400, {"error": "send the host names as JSON"})
+            try:
+                body = self._read_json()
+                return self._json(200, _set_host_names(job, body))
+            except ValueError as ex:
+                return self._json(400, {"error": str(ex)})
+            except json.JSONDecodeError:
+                return self._json(400, {"error": "the host names were not valid JSON"})
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "shots":
             job = self._job(parts[2])
             if not job:
@@ -1016,6 +1630,46 @@ class Handler(BaseHTTPRequestHandler):
                 except (RuntimeError, OSError) as ex:
                     return self._json(500, {"error": str(ex)})
             return self._json(200, _public(job))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "performance":
+            return self._job_json(parts[2], _set_performance, "the performance knobs")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "titles":
+            return self._job_json(parts[2], _set_titles, "the titles")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "captions":
+            return self._job_json(parts[2], _post_captions, "the captions")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "punch":
+            job = self._job(parts[2])
+            if not job:
+                self._discard_body()
+                return self._json(404, {"error": "no such job"})
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._discard_body()
+                return self._json(400, {"error": "send the punch time as JSON"})
+            try:
+                body = self._read_json()
+            except json.JSONDecodeError:
+                return self._json(400, {"error": "the punch time was not valid JSON"})
+            with _lock:
+                if job.get("phase") != "analyzed" or _render is not None:
+                    return self._json(409, {"error": "wait until the current step finishes"})
+                try:
+                    _punch_at(job, body.get("seconds") if isinstance(body, dict) else None)
+                except ValueError as ex:
+                    return self._json(400, {"error": str(ex)})
+                except (RuntimeError, OSError) as ex:
+                    return self._json(500, {"error": str(ex)})
+            return self._json(200, _public(job))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "cancel":
+            job = self._job(parts[2])
+            self._discard_body()
+            if not job:
+                return self._json(404, {"error": "no such job"})
+            if job.get("phase") not in ("stilling", "previewing", "exporting") or not _cancel_render(job):
+                return self._json(409, {"error": "nothing is rendering for this project"})
+            for _ in range(30):                 # the render thread tidies up as soon as the process is gone
+                if job.get("phase") not in ("stilling", "previewing", "exporting"):
+                    break
+                time.sleep(0.1)
+            return self._json(200, _public(job))
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "cast":
             job = self._job(parts[2])
             if not job or parts[4] not in TAGS:
@@ -1038,6 +1692,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._discard_body()
                     return self._json(409, {"error": "a render is already running"})
                 _render = True          # placeholder until the render thread takes the GPU
+                _render_job_id = job["id"]
+                _cancelled.discard(job["id"])
             body = {}
             if (self.headers.get("Content-Type") or "").startswith("application/json"):
                 try:
@@ -1050,20 +1706,27 @@ class Handler(BaseHTTPRequestHandler):
                     samples = min(64, max(4, int(body.get("samples") or 16)))
                     seconds = float(body.get("seconds") or 0)
                     look = _clamp_look(body) if kind == "look" else None
+                    res = _still_res(job, body)
+                    if body.get("res") in EXPORT_RES or body.get("aspect") in PREVIEW_RES:
+                        job["aspect"] = _aspect_of(res)
                 elif kind == "preview":
-                    res, samples, chunk = "640x360", 4, 48
+                    aspect = _job_aspect(job, body)
+                    res, samples, chunk = PREVIEW_RES[aspect], 4, 48
+                    if body.get("aspect") in PREVIEW_RES:
+                        job["aspect"] = aspect
                     max_seconds = float(body.get("seconds") or 8)
                     cycles = False
                 else:
-                    res = body.get("res") if body.get("res") in ("1280x720", "1920x1080", "960x540") else "1280x720"
+                    res = body.get("res") if body.get("res") in EXPORT_RES else EXPORT_DEFAULT[_job_aspect(job, body)]
+                    job["format_res"] = res
+                    job["aspect"] = ASPECT_OF[res]
                     samples = int(body.get("samples") or 8)
                     samples = min(64, max(4, samples))
                     chunk = 120
                     max_seconds = float(body.get("seconds") or 0)
                     cycles = bool(body.get("cycles"))
             except (TypeError, ValueError) as ex:
-                with _lock:
-                    _render = None
+                _release_render()
                 return self._json(400, {"error": str(ex)})
             job["phase"] = "exporting" if kind == "export" else "previewing" if kind == "preview" else "stilling"
             job["progress"] = "queued"
@@ -1073,9 +1736,9 @@ class Handler(BaseHTTPRequestHandler):
             job["error"] = ""
             _save(job)
             if kind == "look":
-                threading.Thread(target=_look_then_still, args=(job, look, seconds, samples), daemon=True).start()
+                threading.Thread(target=_look_then_still, args=(job, look, seconds, samples, res), daemon=True).start()
             elif kind == "still":
-                threading.Thread(target=_render_still, args=(job, seconds, samples), daemon=True).start()
+                threading.Thread(target=_render_still, args=(job, seconds, samples, False, res), daemon=True).start()
             else:
                 threading.Thread(target=_render_job, args=(job, kind, res, samples, max_seconds, cycles, chunk), daemon=True).start()
             return self._json(202, _public(job))
@@ -1204,8 +1867,16 @@ class Handler(BaseHTTPRequestHandler):
         })
         jotha, hez = form["jotha"] if "jotha" in form else None, form["hez"] if "hez" in form else None
         if jotha is None or hez is None or not getattr(jotha, "file", None) or not getattr(hez, "file", None):
-            return self._json(400, {"error": "upload both Jotha's and Hez's audio"})
+            return self._json(400, {"error": "upload both hosts' audio"})
         title = " ".join(str(form.getvalue("title") or "").split())[:60]
+        host_names = {
+            "Jotha": _clean_host_name(
+                form.getvalue("jotha_host"),
+                _stem_host_name(jotha.filename, DEFAULT_HOST_NAMES["Jotha"])),
+            "Hez": _clean_host_name(
+                form.getvalue("hez_host"),
+                _stem_host_name(hez.filename, DEFAULT_HOST_NAMES["Hez"])),
+        }
         job_id = uuid.uuid4().hex[:12]
         folder = os.path.join(JOBS, job_id)
         os.makedirs(folder, exist_ok=True)
@@ -1219,6 +1890,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": job_id, "created": time.time(),
             "jotha_name": os.path.basename(jotha.filename or "jotha"),
             "hez_name": os.path.basename(hez.filename or "hez"),
+            "host_names": host_names,
             "title": title or os.path.splitext(os.path.basename(jotha.filename or "cut"))[0],
             "jotha_path": j_path, "hez_path": h_path,
             "phase": "analyzing", "progress": "reading the tracks", "error": "",

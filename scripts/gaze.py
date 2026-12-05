@@ -15,20 +15,37 @@ import numpy as np
 SPLIT = (("Spine02", 0.20), ("neck", 0.30), ("Head", 0.45))
 PITCH_SPLIT = (("neck", 0.4), ("Head", 0.6))
 
-def look_schedule(sp_self, sp_other, fps, seed, host_index, ease_s=0.8):
+def look_schedule(sp_self, sp_other, fps, seed, host_index, ease_s=0.8, partner_bias=0.5):
+    """partner_bias 0..1: 0.5 = default host-look odds; higher = more partner holds; lower = more camera/forward."""
     n = len(sp_self); r = random.Random(seed * 131 + 17 + host_index)
     sp_self = np.asarray(sp_self, bool); sp_other = np.asarray(sp_other, bool)
+    b = max(0.0, min(1.0, float(partner_bias)))
+    # Scale the three decision odds around the defaults, then clamp.
+    def p_for(listening, talking):
+        base = 0.65 if listening else 0.35 if talking else 0.45
+        return max(0.05, min(0.95, base + (b - 0.5) * 0.7))
     step = np.zeros(n, np.float32); f = int(r.uniform(0.5, 2.5) * fps); state = 0
     step[:f] = 0
     while f < n:
         talking = sp_self[min(f, n - 1)]; listening = sp_other[min(f, n - 1)] and not talking
-        p_host = 0.65 if listening else 0.35 if talking else 0.45
+        p_host = p_for(listening, talking)
         state = 1 if (r.random() < p_host and state == 0) or (state == 1 and r.random() < 0.25) else 0
         d = int((r.uniform(2.0, 5.0) if state else r.uniform(2.5, 5.5)) * fps)
         step[f:f + d] = state; f += d
     w = max(1, int(ease_s * fps)); k = np.sin(np.linspace(0, math.pi, w + 2)[1:-1]) ** 2; k /= k.sum()
     pad = np.concatenate([np.full(w, step[0]), step, np.full(w, step[-1])])
     return np.clip(np.convolve(pad, k, mode="same")[w:w + n], 0, 1).astype(np.float32)
+
+
+def bias_look(look, partner):
+    """Re-weight an existing 0..1 look channel without rewriting perf.npz. partner 0.5 = identity."""
+    look = np.asarray(look, np.float64)
+    p = max(0.0, min(1.0, float(partner)))
+    if p >= 0.5:
+        t = (p - 0.5) * 2.0
+        return np.clip(look + (1.0 - look) * t, 0, 1)
+    t = (0.5 - p) * 2.0
+    return np.clip(look * (1.0 - t), 0, 1)
 
 def speaking_from_mouth(mouth_open, fps):
     """Fallback VAD for perf files without a look channel: mouth activity, held 0.6 s."""

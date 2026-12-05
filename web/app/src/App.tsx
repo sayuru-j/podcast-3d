@@ -6,15 +6,38 @@ import type { PlayerRef } from "@remotion/player";
 import { PreviewPlayer } from "./PreviewPlayer";
 import { CAM_MIME, insertShot, patchShot, removeShot, toEdits, toSegs, toShots, type Seg } from "./shotEdit";
 import { StillViewer } from "./StillViewer";
-import { ShotGuide } from "./ShotGuide";
-import { cutStyles, describeCam, palette } from "./shots";
+import { ShotGuide, type ShotPatch } from "./ShotGuide";
+import { cutStyles, describeCam, paletteFor, seatClass } from "./shots";
 import { Timeline } from "./Timeline";
 import { Characters } from "./Characters";
-import { busyPhase, type Host, type Job, type Look, type Preset } from "./types";
+import { busyPhase, DEFAULT_PERFORMANCE, hostNamesOf, type Aspect, type CaptionCue, type Host, type HostNames, type Job, type Look, type Performance, type Preset } from "./types";
 
 const DOCK_MIN = 190;
 const DOCK_DEFAULT = 236;
-const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0 };
+const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0, cove: 0, props: 1 };
+
+const FORMATS: { id: Aspect; label: string; sizes: string[] }[] = [
+  { id: "16x9", label: "16:9", sizes: ["960x540", "1280x720", "1920x1080"] },
+  { id: "1x1", label: "1:1", sizes: ["1080x1080"] },
+  { id: "9x16", label: "9:16", sizes: ["1080x1920"] },
+];
+const DEFAULT_SIZE: Record<Aspect, string> = { "16x9": "1280x720", "1x1": "1080x1080", "9x16": "1080x1920" };
+const PREVIEW_SIZE: Record<Aspect, string> = { "16x9": "640×360", "1x1": "540×540", "9x16": "360×640" };
+const ASPECT_NUM: Record<Aspect, [number, number]> = { "16x9": [16, 9], "1x1": [1, 1], "9x16": [9, 16] };
+
+const aspectOfRes = (res: string): Aspect => FORMATS.find((f) => f.sizes.includes(res))?.id ?? "16x9";
+
+function fmtEta(sec: number) {
+  if (sec < 60) return Math.max(1, Math.round(sec)) + "s";
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec - m * 60);
+  return m + "m " + String(s).padStart(2, "0") + "s";
+}
+
+// One cue per line, in the same shapes the desk accepts when pasted back.
+function captionsToPaste(cues: CaptionCue[] | undefined) {
+  return (cues || []).map((c) => clock(c.t0) + "-" + clock(c.t1) + " " + c.text).join("\n");
+}
 
 async function decode(url: string) {
   const ctx = new AudioContext();
@@ -40,12 +63,31 @@ export function App() {
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
   const [reading, setReading] = useState(false);
-  const [panel, setPanel] = useState<"look" | "output" | "shots">("look");
+  const [panel, setPanel] = useState<"look" | "perform" | "output" | "shots">("look");
+  const [inspectorOpen, setInspectorOpen] = useState(() => localStorage.getItem("podcast3d.inspector") !== "0");
+  function toggleInspector(open?: boolean) {
+    setInspectorOpen((cur) => {
+      const next = open === undefined ? !cur : open;
+      localStorage.setItem("podcast3d.inspector", next ? "1" : "0");
+      return next;
+    });
+  }
+  function openInspectorTab(id: "look" | "perform" | "output" | "shots") {
+    setPanel(id);
+    if (!inspectorOpen) toggleInspector(true);
+  }
+  const [aspect, setAspect] = useState<Aspect>("16x9");
+  const [perf, setPerf] = useState<Performance>(DEFAULT_PERFORMANCE);
+  const perfTimer = useRef<number | undefined>(undefined);
+  const [introText, setIntroText] = useState("");
+  const [outroText, setOutroText] = useState("");
+  const [captionPaste, setCaptionPaste] = useState("");
   const [monitor, setMonitor] = useState<"still" | "preview">("still");
-  const [previewSeconds, setPreviewSeconds] = useState(8);
+  // Empty string while editing so backspace can clear a digit; clamped on blur / submit.
+  const [previewSeconds, setPreviewSeconds] = useState<number | "">(8);
   const [exportRes, setExportRes] = useState("1280x720");
-  const [exportSamples, setExportSamples] = useState(8);
-  const [exportSeconds, setExportSeconds] = useState(0);
+  const [exportSamples, setExportSamples] = useState<number | "">(8);
+  const [exportSeconds, setExportSeconds] = useState<number | "">(0);
   const [cycles, setCycles] = useState(false);
   const jAudio = useRef(new Audio());
   const hAudio = useRef(new Audio());
@@ -128,6 +170,13 @@ export function App() {
     if (next.look) setLook(next.look);
     else api.look().then(setLook).catch(() => undefined);
     setSelected(-1);
+    window.clearTimeout(perfTimer.current);
+    setPerf({ ...DEFAULT_PERFORMANCE, ...(next.performance || {}) });
+    setAspect(next.aspect || "16x9");
+    setExportRes(next.format_res || DEFAULT_SIZE[next.aspect || "16x9"]);
+    setIntroText(next.titles?.intro ?? "");
+    setOutroText(next.titles?.outro ?? "");
+    setCaptionPaste(captionsToPaste(next.captions));
     setErr(next.error || "");
     setNote(next.jotha_name + "  +  " + next.hez_name);
     setTime(0);
@@ -147,18 +196,31 @@ export function App() {
     }
   }
 
-  async function createProject(title: string, jotha: File, hez: File) {
+  async function createProject(title: string, jotha: File, hez: File, hosts: { jotha: string; hez: string }) {
     setNote("");
     setErr("");
     setReading(true);
     try {
-      const next = await api.create(title, jotha, hez);
+      const next = await api.create(title, jotha, hez, hosts);
       await open(next);
       setJobs(await api.jobs());
     } catch (e) {
       setErr(e instanceof Error ? e.message : "could not read the tracks");
     } finally {
       setReading(false);
+    }
+  }
+
+  async function renameHosts(names: HostNames) {
+    if (!job) return;
+    const id = job.id;
+    try {
+      const next = await api.renameHosts(id, names);
+      setJob((cur) => (cur && cur.id === id ? next : cur));
+      setJobs(await api.jobs());
+      setNote(hostNamesOf(next).Jotha + "  ·  " + hostNamesOf(next).Hez);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not rename the hosts");
     }
   }
 
@@ -247,13 +309,85 @@ export function App() {
   function addShot(cam: string, at: number) {
     if (!job) return;
     const next = insertShot(toSegs(job.shots), cam, newMove, at, job.seconds);
-    commitShots(next.segs, next.index, "Added " + describeCam(cam).title + " at " + next.segs[next.index].t0.toFixed(1) + "s.");
+    const names = hostNamesOf(job);
+    commitShots(next.segs, next.index, "Added " + describeCam(cam, names).title + " at " + next.segs[next.index].t0.toFixed(1) + "s.");
     setPanel("shots");
   }
 
-  function patchSelected(patch: { cam?: string; move?: string }) {
+  function patchSelected(patch: ShotPatch) {
     if (!job || selected < 0) return;
-    commitShots(patchShot(toSegs(job.shots), selected, patch), selected, patch.cam ? "Camera is now " + describeCam(patch.cam).title + "." : "Move is now " + patch.move + ".");
+    const names = hostNamesOf(job);
+    const message = patch.cam
+      ? "Camera is now " + describeCam(patch.cam, names).title + "."
+      : patch.move
+        ? "Move is now " + patch.move + "."
+        : patch.move_speed !== undefined
+          ? "Move speed is " + patch.move_speed.toFixed(2) + "×."
+          : patch.hold !== undefined
+            ? patch.hold ? "This shot is held; a recut keeps it." : "This shot is no longer held."
+            : patch.punch && patch.punch.length ? "Punch-in at " + patch.punch[patch.punch.length - 1].toFixed(1) + "s." : "Punch-ins cleared.";
+    commitShots(patchShot(toSegs(job.shots), selected, patch), selected, message);
+  }
+
+  // Merge only the fields a settings call changed, so a slow answer never undoes newer shot edits.
+  function absorb(next: Job) {
+    setJob((cur) => cur && cur.id === next.id ? {
+      ...cur,
+      performance: next.performance, titles: next.titles, captions: next.captions, titles_rev: next.titles_rev,
+      performance_rev: next.performance_rev, preview_stale: next.preview_stale, export_stale: next.export_stale,
+      last_outputs: next.last_outputs, aspect: next.aspect, format_res: next.format_res,
+    } : cur);
+  }
+
+  function editPerf(patch: Partial<Performance>) {
+    if (!job) return;
+    const id = job.id;
+    const next = { ...perf, ...patch };
+    setPerf(next);
+    window.clearTimeout(perfTimer.current);
+    perfTimer.current = window.setTimeout(() => {
+      api.setPerformance(id, next).then(absorb).catch((e) => setErr(e instanceof Error ? e.message : "could not save the performance"));
+    }, 200);
+  }
+
+  async function saveTitles(patch: { intro?: string; outro?: string; lower_thirds?: boolean }) {
+    if (!job) return;
+    setErr("");
+    try {
+      absorb(await api.setTitles(job.id, patch));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not save the titles");
+    }
+  }
+
+  async function saveCaptions(input: { captions: CaptionCue[] } | { paste: string }) {
+    if (!job) return;
+    setErr("");
+    try {
+      const next = await api.setCaptions(job.id, input);
+      absorb(next);
+      setCaptionPaste(captionsToPaste(next.captions));
+      setNote((next.captions?.length || 0) + " captions saved.");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not save the captions");
+    }
+  }
+
+  async function cancelRender() {
+    if (!job) return;
+    setErr("");
+    try {
+      const next = await api.cancelJob(job.id);
+      setJob(next);
+      if (!busyPhase(next.phase)) setNote("Cancelled.");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not cancel");
+    }
+  }
+
+  function pickFormat(next: Aspect) {
+    setAspect(next);
+    if (aspectOfRes(exportRes) !== next) setExportRes(DEFAULT_SIZE[next]);
   }
 
   function deleteSelected() {
@@ -388,7 +522,7 @@ export function App() {
   }
 
   function loadPreset(row: Preset) {
-    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure });
+    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure, cove: row.cove ?? 0, props: row.props ?? 1 });
     setPresetName(row.name);
     setActivePreset(row.id);
     setErr("");
@@ -488,6 +622,8 @@ export function App() {
   }
 
   const busy = job ? busyPhase(job.phase) : false;
+  const names = hostNamesOf(job);
+  const palette = paletteFor(names);
   const here = job ? shotAt(job, time) : "";
   const status = deskStatus(job, reading);
 
@@ -535,24 +671,46 @@ export function App() {
         reading={reading}
         err={err}
         onOpen={(row) => void open(row)}
-        onCreate={(title, jotha, hez) => void createProject(title, jotha, hez)}
+        onCreate={(title, jotha, hez, hosts) => void createProject(title, jotha, hez, hosts)}
         onRename={renameCut}
         onRemove={removeCut}
       />
     ) : (
     <>
-      <div className="workspace">
+      <div className={"workspace" + (inspectorOpen ? "" : " inspector-collapsed")}>
         <aside className="library">
           <h2>Tracks</h2>
           <div className="track-card jotha">
-            <span><Icon name="mic" size={13} /> Jotha</span>
+            <input
+              className="host-name"
+              type="text"
+              maxLength={40}
+              aria-label="First host name"
+              placeholder="Host A"
+              value={job.host_names?.Jotha ?? ""}
+              disabled={busy}
+              onChange={(e) => setJob((cur) => cur ? { ...cur, host_names: { ...hostNamesOf(cur), Jotha: e.target.value } } : cur)}
+              onBlur={() => void renameHosts(hostNamesOf(job))}
+              onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+            />
             <strong>{job.jotha_name}</strong>
           </div>
           <div className="track-card hez">
-            <span><Icon name="mic" size={13} /> Hez</span>
+            <input
+              className="host-name"
+              type="text"
+              maxLength={40}
+              aria-label="Second host name"
+              placeholder="Host B"
+              value={job.host_names?.Hez ?? ""}
+              disabled={busy}
+              onChange={(e) => setJob((cur) => cur ? { ...cur, host_names: { ...hostNamesOf(cur), Hez: e.target.value } } : cur)}
+              onBlur={() => void renameHosts(hostNamesOf(job))}
+              onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+            />
             <strong>{job.hez_name}</strong>
           </div>
-          <Characters job={job} busy={busy} onPick={(host, files) => void changeCharacter(host, files)} onReset={(host) => void useStandard(host)} />
+          <Characters job={job} busy={busy} onPick={(host, files) => void changeCharacter(host, files)} onReset={(host) => void useStandard(host)} onRename={(n) => void renameHosts(n)} />
           <h2>Shots</h2>
           <p className="hint">A style recuts the whole episode. Drag a camera onto the Cut row, or click one to add it at the playhead.</p>
           <div className="cut-styles" role="group" aria-label="Automatic cut styles">
@@ -585,8 +743,8 @@ export function App() {
                     aria-disabled={busy}
                     draggable={!busy}
                     data-cam={item.cam}
-                    className={"cam-chip " + (item.cam.endsWith("_Jotha") ? "jotha" : item.cam.endsWith("_Hez") ? "hez" : "both") + (dragCam === item.cam ? " dragging" : "")}
-                    title={describeCam(item.cam).title}
+                    className={"cam-chip " + seatClass(item.cam) + (dragCam === item.cam ? " dragging" : "")}
+                    title={describeCam(item.cam, names).title}
                     onDragStart={(e) => {
                       e.dataTransfer.setData(CAM_MIME, item.cam);
                       e.dataTransfer.setData("text/plain", item.cam);
@@ -613,16 +771,16 @@ export function App() {
               <button type="button" className={"seg " + (monitor === "preview" ? "on" : "")} disabled={!job?.preview_ready} onClick={() => setMonitor("preview")}><Icon name="film" size={14} /> Preview</button>
             </div>
             <span className="monitor-meta">{clock(time) + (here ? " · " + here : "")}</span>
-            {job.preview_stale && monitor === "preview" && <span className="stale">Shots or characters changed after this preview</span>}
-            <button type="button" className="primary with-icon" disabled={!job || busy} onClick={() => job && run(() => api.still(job.id, time), "Rendering this frame…")}>
+            {job.preview_stale && monitor === "preview" && <span className="stale">Shots, characters, titles or performance changed after this preview</span>}
+            <button type="button" className="primary with-icon" disabled={!job || busy} onClick={() => job && run(() => api.still(job.id, time, aspect), "Rendering this frame…")}>
               <Icon name="camera" size={14} />
               {busy && job?.phase === "stilling" ? "Rendering…" : "Render frame"}
             </button>
           </div>
-          <div className="viewer">
+          <div className="viewer" style={{ "--ar": ASPECT_NUM[job.aspect || "16x9"].join(" / "), "--arn": ASPECT_NUM[job.aspect || "16x9"][0] / ASPECT_NUM[job.aspect || "16x9"][1] } as CSSProperties}>
             {!job && <p className="empty-stage">Drop both tracks, or open a recent cut.</p>}
             {job && showPreview && (
-              <PreviewPlayer key={job.id} playerRef={playerRef} fps={job.fps || 24} startAt={time} src={"/api/jobs/" + job.id + "/file/preview"} />
+              <PreviewPlayer key={job.id + (job.aspect || "")} aspect={job.aspect || "16x9"} playerRef={playerRef} fps={job.fps || 24} startAt={time} src={"/api/jobs/" + job.id + "/file/preview"} />
             )}
             {job && !showPreview && job.still_ready && (
               <StillViewer key={job.id} src={"/api/jobs/" + job.id + "/file/still?v=" + (job.still_rev || 1)} />
@@ -631,13 +789,29 @@ export function App() {
           </div>
         </section>
 
-        <aside className="inspector">
-          <div className="tabs">
-            <button type="button" className={panel === "look" ? "on" : ""} onClick={() => setPanel("look")}><Icon name="sun" size={14} /> Look</button>
-            <button type="button" className={panel === "output" ? "on" : ""} onClick={() => setPanel("output")}><Icon name="export" size={14} /> Output</button>
-            <button type="button" className={panel === "shots" ? "on" : ""} onClick={() => setPanel("shots")}><Icon name="grid" size={14} /> Shots</button>
-          </div>
-          {panel === "look" && (
+        <aside className={"inspector" + (inspectorOpen ? "" : " collapsed")} aria-expanded={inspectorOpen}>
+          {inspectorOpen ? (
+            <div className="tabs">
+              <button type="button" className={panel === "look" ? "on" : ""} onClick={() => setPanel("look")}><Icon name="sun" size={14} /> Look</button>
+              <button type="button" className={panel === "perform" ? "on" : ""} onClick={() => setPanel("perform")}><Icon name="sliders" size={14} /> Perform</button>
+              <button type="button" className={panel === "output" ? "on" : ""} onClick={() => setPanel("output")}><Icon name="export" size={14} /> Output</button>
+              <button type="button" className={panel === "shots" ? "on" : ""} onClick={() => setPanel("shots")}><Icon name="grid" size={14} /> Shots</button>
+              <button type="button" className="tab-collapse" aria-label="Collapse the inspector" title="Collapse" onClick={() => toggleInspector(false)}>
+                <Icon name="chevronRight" size={14} />
+              </button>
+            </div>
+          ) : (
+            <div className="tabs rail" role="tablist" aria-label="Inspector">
+              <button type="button" className="tab-collapse" aria-label="Expand the inspector" title="Expand" onClick={() => toggleInspector(true)}>
+                <Icon name="chevronLeft" size={14} />
+              </button>
+              <button type="button" className={panel === "look" ? "on" : ""} aria-label="Look" title="Look" onClick={() => openInspectorTab("look")}><Icon name="sun" size={14} /></button>
+              <button type="button" className={panel === "perform" ? "on" : ""} aria-label="Perform" title="Perform" onClick={() => openInspectorTab("perform")}><Icon name="sliders" size={14} /></button>
+              <button type="button" className={panel === "output" ? "on" : ""} aria-label="Output" title="Output" onClick={() => openInspectorTab("output")}><Icon name="export" size={14} /></button>
+              <button type="button" className={panel === "shots" ? "on" : ""} aria-label="Shots" title="Shots" onClick={() => openInspectorTab("shots")}><Icon name="grid" size={14} /></button>
+            </div>
+          )}
+          {inspectorOpen && panel === "look" && (
             <div className="panel">
               <section className="group">
                 <h2>Studio look</h2>
@@ -648,8 +822,13 @@ export function App() {
                   <Slider label="Side pools" hint="Left and right wall" min={0} max={1600} step={20} value={look.sides} onChange={(sides) => editLook({ sides })} />
                   <Slider label="Floor amber" hint="Under the desk" min={0} max={1600} step={20} value={look.amber} onChange={(amber) => editLook({ amber })} />
                   <Slider label="Exposure" hint="Whole frame" min={-1.5} max={1.5} step={0.05} value={look.exposure} onChange={(exposure) => editLook({ exposure })} />
+                  <Slider label="Cove tint" hint="Warm brown to cool gray-blue" min={0} max={1} step={0.05} value={look.cove ?? 0} onChange={(cove) => editLook({ cove })} />
                 </div>
-                <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.lookStill(job.id, look, time), "Updating the lights, then rendering this frame…")}>
+                <label className="check">
+                  <input type="checkbox" checked={look.props === 0} onChange={(e) => editLook({ props: e.target.checked ? 0 : 1 })} />
+                  Clear desk (hide the mug, notebook and headphones)
+                </label>
+                <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.lookStill(job.id, look, time, aspect), "Updating the lights, then rendering this frame…")}>
                   <Icon name="camera" size={14} /> Apply and render
                 </button>
               </section>
@@ -680,48 +859,194 @@ export function App() {
               </section>
             </div>
           )}
-          {panel === "shots" && (
-            <ShotGuide job={job} time={time} selected={selected} locked={busy} onPatch={patchSelected} onDelete={deleteSelected} onReset={resetShots} />
-          )}
-          {panel === "output" && (
+          {inspectorOpen && panel === "perform" && (
             <div className="panel">
               <section className="group">
+                <h2>Performance</h2>
+                <p>How the hosts move. Saved with this project; the next preview or export uses it.</p>
+                <div className="sliders">
+                  <Slider label="Jaw" hint="How wide the mouth opens when speaking" min={0} max={1} step={0.05} value={perf.jaw} onChange={(jaw) => editPerf({ jaw })} />
+                  <Slider label="Gesture" hint="Head, shoulder and hand movement" min={0} max={1} step={0.05} value={perf.gesture} onChange={(gesture) => editPerf({ gesture })} />
+                  <Slider label="Look to partner" hint="How often the listener's eyes go to the speaker" min={0} max={1} step={0.05} value={perf.look_partner} onChange={(look_partner) => editPerf({ look_partner })} />
+                  <Slider label="Blink" hint="Blink rate" min={0} max={1} step={0.05} value={perf.blink} onChange={(blink) => editPerf({ blink })} />
+                </div>
+                <button type="button" className="with-icon wide" disabled={busy} onClick={() => { setPerf(DEFAULT_PERFORMANCE); editPerf(DEFAULT_PERFORMANCE); }}>
+                  Reset to defaults
+                </button>
+                <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.still(job.id, time, aspect), "Rendering this frame…")}>
+                  <Icon name="camera" size={14} /> Render frame
+                </button>
+              </section>
+            </div>
+          )}
+          {inspectorOpen && panel === "shots" && (
+            <ShotGuide job={job} time={time} selected={selected} locked={busy} onPatch={patchSelected} onDelete={deleteSelected} onReset={resetShots} />
+          )}
+          {inspectorOpen && panel === "output" && (
+            <div className="panel">
+              {job && busy && (job.phase === "stilling" || job.phase === "previewing" || job.phase === "exporting") && (
+                <section className="group">
+                  <h2>Rendering</h2>
+                  <p className="eta">
+                    {job.progress || "Working…"}
+                    {typeof job.eta_seconds === "number" ? " · about " + fmtEta(job.eta_seconds) + " left" : ""}
+                  </p>
+                  <button type="button" className="danger with-icon wide" onClick={() => void cancelRender()}>
+                    <Icon name="close" size={14} /> Cancel
+                  </button>
+                </section>
+              )}
+              <section className="group">
+                <h2>Format</h2>
+                <div className="segmented fill" role="group" aria-label="Frame shape">
+                  {FORMATS.map((f) => (
+                    <button key={f.id} type="button" className={"seg " + (aspect === f.id ? "on" : "")} disabled={busy} onClick={() => pickFormat(f.id)}>
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <small className="hint">Applies to the frame, the preview and the export.</small>
+              </section>
+              <section className="group">
+                <h2>Titles</h2>
+                <label className="field">
+                  <span>Intro</span>
+                  <input type="text" maxLength={80} value={introText} placeholder="Shown for the first seconds" onChange={(e) => setIntroText(e.target.value)} onBlur={() => { if (introText !== (job?.titles?.intro ?? "")) void saveTitles({ intro: introText }); }} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+                </label>
+                <label className="field">
+                  <span>Outro</span>
+                  <input type="text" maxLength={80} value={outroText} placeholder="Shown at the end" onChange={(e) => setOutroText(e.target.value)} onBlur={() => { if (outroText !== (job?.titles?.outro ?? "")) void saveTitles({ outro: outroText }); }} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={!!job?.titles?.lower_thirds} onChange={(e) => void saveTitles({ lower_thirds: e.target.checked })} />
+                  Host name lower-thirds
+                </label>
+              </section>
+              <section className="group">
+                <h2>Captions</h2>
+                <label className="field">
+                  <span>One cue per line</span>
+                  <textarea
+                    spellCheck={false}
+                    value={captionPaste}
+                    placeholder={"0:05 Welcome to the show\n0:12-0:16 Today we talk about…\n20.5 A time in seconds works too"}
+                    onChange={(e) => setCaptionPaste(e.target.value)}
+                  />
+                  <small>Without an end time a cue stays up until the next one starts (at most 4 s).</small>
+                </label>
+                <div className="field-row">
+                  <button type="button" className="with-icon" disabled={!job} onClick={() => void saveCaptions({ paste: captionPaste })}>
+                    <Icon name="check" size={14} /> Apply
+                  </button>
+                  <button type="button" disabled={!job || !(job.captions?.length || captionPaste.trim())} onClick={() => { setCaptionPaste(""); void saveCaptions({ captions: [] }); }}>
+                    Clear
+                  </button>
+                </div>
+                {!!job?.captions?.length && <small className="hint">{job.captions.length} captions on this cut.</small>}
+              </section>
+              <section className="group">
                 <h2>Preview</h2>
-                <p>Small Eevee movie, 640×360.</p>
-                {job?.preview_stale && <p className="stale-note">Shots or characters changed after this preview. Render it again to see them.</p>}
+                <p>Small Eevee movie, {PREVIEW_SIZE[aspect]}.</p>
+                {job?.preview_stale && <p className="stale-note">Shots, characters, titles or performance changed after this preview. Render it again to see them.</p>}
                 <label className="field">
                   <span>Length (seconds)</span>
-                  <input type="number" min={2} max={120} value={previewSeconds} onChange={(e) => setPreviewSeconds(Number(e.target.value) || 8)} />
+                  <input
+                    type="number"
+                    min={2}
+                    max={120}
+                    value={previewSeconds}
+                    onChange={(e) => setPreviewSeconds(e.target.value === "" ? "" : Number(e.target.value))}
+                    onBlur={() => setPreviewSeconds((v) => Math.min(120, Math.max(2, typeof v === "number" && Number.isFinite(v) ? v : 8)))}
+                  />
                 </label>
-                <button type="button" className="with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.preview(job.id, previewSeconds), "Starting the preview…")}><Icon name="film" size={14} /> Render preview</button>
+                <button
+                  type="button"
+                  className="with-icon wide"
+                  disabled={!job || busy}
+                  onClick={() => {
+                    if (!job) return;
+                    const seconds = Math.min(120, Math.max(2, typeof previewSeconds === "number" && Number.isFinite(previewSeconds) ? previewSeconds : 8));
+                    setPreviewSeconds(seconds);
+                    run(() => api.preview(job.id, seconds, aspect), "Starting the preview…");
+                  }}
+                >
+                  <Icon name="film" size={14} /> Render preview
+                </button>
               </section>
               <section className="group">
                 <h2>Export</h2>
                 <p>Both tracks mixed. Cycles uses the GPU.</p>
-                {job?.export_stale && <p className="stale-note">Shots or characters changed after this export. Export again to include them.</p>}
+                {job?.export_stale && <p className="stale-note">Shots, characters, titles or performance changed after this export. Export again to include them.</p>}
                 <div className="field-row">
                   <label className="field">
                     <span>Size</span>
                     <select value={exportRes} onChange={(e) => setExportRes(e.target.value)}>
-                      <option value="960x540">960×540</option>
-                      <option value="1280x720">1280×720</option>
-                      <option value="1920x1080">1920×1080</option>
+                      {(FORMATS.find((f) => f.id === aspect)?.sizes ?? []).map((size) => (
+                        <option key={size} value={size}>{size.replace("x", "×")}</option>
+                      ))}
                     </select>
                   </label>
                   <label className="field">
                     <span>Samples</span>
-                    <input type="number" min={4} max={64} value={exportSamples} onChange={(e) => setExportSamples(Number(e.target.value) || 8)} />
+                    <input
+                      type="number"
+                      min={4}
+                      max={64}
+                      value={exportSamples}
+                      onChange={(e) => setExportSamples(e.target.value === "" ? "" : Number(e.target.value))}
+                      onBlur={() => setExportSamples((v) => Math.min(64, Math.max(4, typeof v === "number" && Number.isFinite(v) ? v : 8)))}
+                    />
                   </label>
                 </div>
                 <label className="field">
                   <span>Length (seconds)</span>
-                  <input type="number" min={0} max={7200} value={exportSeconds} onChange={(e) => setExportSeconds(Number(e.target.value) || 0)} />
+                  <input
+                    type="number"
+                    min={0}
+                    max={7200}
+                    value={exportSeconds}
+                    onChange={(e) => setExportSeconds(e.target.value === "" ? "" : Number(e.target.value))}
+                    onBlur={() => setExportSeconds((v) => Math.min(7200, Math.max(0, typeof v === "number" && Number.isFinite(v) ? v : 0)))}
+                  />
                   <small>0 renders the whole cut.</small>
                 </label>
                 <label className="check"><input type="checkbox" checked={cycles} onChange={(e) => setCycles(e.target.checked)} /> Render with Cycles</label>
-                <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.exportJob(job.id, exportRes, exportSamples, exportSeconds, cycles), "Starting the export…")}><Icon name="export" size={14} /> Export</button>
+                <button
+                  type="button"
+                  className="primary with-icon wide"
+                  disabled={!job || busy}
+                  onClick={() => {
+                    if (!job) return;
+                    const samples = Math.min(64, Math.max(4, typeof exportSamples === "number" && Number.isFinite(exportSamples) ? exportSamples : 8));
+                    const seconds = Math.min(7200, Math.max(0, typeof exportSeconds === "number" && Number.isFinite(exportSeconds) ? exportSeconds : 0));
+                    setExportSamples(samples);
+                    setExportSeconds(seconds);
+                    run(() => api.exportJob(job.id, exportRes, samples, seconds, cycles, aspect), "Starting the export…");
+                  }}
+                >
+                  <Icon name="export" size={14} /> Export
+                </button>
                 {job?.export_ready && <a className="button with-icon wide" href={"/api/jobs/" + job.id + "/file/export"} download={"Podcast3D-" + job.id + ".mp4"}><Icon name="download" size={14} /> Download export</a>}
               </section>
+              {job && !!Object.keys(job.last_outputs || {}).length && (
+                <section className="group">
+                  <h2>Last outputs</h2>
+                  <ul className="out-links">
+                    {(["still", "preview", "export"] as const).map((kind) => {
+                      const info = job.last_outputs?.[kind];
+                      if (!info) return null;
+                      return (
+                        <li key={kind}>
+                          <a href={"/api/jobs/" + job.id + "/file/" + kind + "?v=" + Math.round(info.mtime)} target="_blank" rel="noreferrer">
+                            {kind[0].toUpperCase() + kind.slice(1)} · {info.path}
+                          </a>
+                          <small>{new Date(info.mtime * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               {!!job?.log_tail?.length && (
                 <details className="log">
                   <summary>Render log</summary>
@@ -789,7 +1114,8 @@ function deskStatus(job: Job | null, reading: boolean) {
   if (busyPhase(job.phase)) {
     const names: Record<string, string> = { stilling: "Still", previewing: "Preview", exporting: "Export", analyzing: "Reading", casting: "Characters" };
     const pct = typeof job.progress_pct === "number" ? job.progress_pct : 8;
-    return { kicker: names[job.phase] || "Rendering", label: job.progress || "Rendering", pct, mode: "run" as const };
+    const eta = typeof job.eta_seconds === "number" ? " · ~" + fmtEta(job.eta_seconds) + " left" : "";
+    return { kicker: names[job.phase] || "Rendering", label: (job.progress || "Rendering") + eta, pct, mode: "run" as const };
   }
   if (job.error) return { kicker: "Failed", label: job.progress || "Render failed", pct: job.progress_pct || 0, mode: "fail" as const };
   if (/ready/i.test(job.progress || "")) return { kicker: "Complete", label: job.progress, pct: 100, mode: "done" as const };

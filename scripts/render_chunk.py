@@ -1,7 +1,7 @@
 """Apply audio-driven performance to the CapLanthe scene and render a frame range (one chunk).
 
   blender -b scene/caplanthe.blend -P scripts/render_chunk.py -- --perf work/ep/perf.npz --start 0 --end 1440 \
-          --out work/ep/chunks/c0000.mp4 [--samples 16] [--percent 100] [--still frame.png]
+          --out work/ep/chunks/c0000.mp4 [--samples 16] [--percent 100] [--still frame.png] [--res WxH] [--aspect 16x9|1x1|9x16]
 
 Frames are 0-based in perf.npz and mapped to Blender frames 1..N. Only keys the requested range, so
 memory/time per chunk is constant no matter how long the episode is."""
@@ -15,6 +15,9 @@ def arg(k, d=None, t=str):
 PERF = arg("--perf"); START = arg("--start", 0, int); END = arg("--end", None, int)
 PODCAST_FSTOP = 8.0    # director camera f-stop: deep focus, no bokeh
 OUT = arg("--out"); SAMPLES = arg("--samples", 16, int); PCT = arg("--percent", 100, int); STILL = arg("--still")
+# Desk performance knobs (defaults match the previous hard-coded softeners / full gesture).
+JAW = float(arg("--jaw", 0.55, float)); GESTURE = float(arg("--gesture", 1.0, float))
+LOOK_PARTNER = float(arg("--look-partner", 0.5, float)); BLINK_GAIN = float(arg("--blink", 1.0, float))
 D = np.load(PERF, allow_pickle=False); FPS = int(D["fps"]); N = int(D["n"]); CAMS = [str(c) for c in D["cams"]]
 END = min(N, END if END is not None else N)
 s = bpy.context.scene; s.render.fps = FPS
@@ -74,12 +77,15 @@ for i in range(n):
     elif mv[i] == 2: loc = base + right * (0.12 * (e - 0.5))                     # lateral drift
     sid = int(shot[i]); ph = sid * 1.37
     look = tgt.copy()                                                        # locked-off: no handheld float
-    lens = c.data.lens    # no punch-in here: the snap zoom and camera kick read as shake (old plans still carry them)
+    lens = c.data.lens * (1.0 + 0.10 * float(pun[i]))                         # mild punch-in when the EDL marks a punch
     q = (look - loc).to_track_quat('-Z', 'Y').to_euler()
     LOC[i] = loc; ROT[i] = (q.x, q.y, q.z); LENS[i] = lens
     focus = heads[subj] if subj in heads else tgt
     FOC[i] = (focus - loc).length; FST[i] = PODCAST_FSTOP                    # deep focus: both hosts and the desk stay sharp
 # unwrap euler angles to avoid flips
+ASPECT = (arg("--aspect", "16x9") or "16x9").lower()
+if ASPECT in ("1x1", "9x16"):
+    ROT[:, 0] -= R(1) * (2.0 if ASPECT == "1x1" else 4.0)    # mild X-euler offset for the vertical/square crop (written with the ROT keys below)
 ROT = np.unwrap(ROT, axis=0)
 for k in range(3): fcurve(dc, "location", k, LOC[:, k], 'LINEAR'); fcurve(dc, "rotation_euler", k, ROT[:, k], 'LINEAR')
 for path, vals in (("lens", LENS), ("dof.focus_distance", FOC), ("dof.aperture_fstop", FST)):
@@ -100,20 +106,24 @@ for tag in ("Jotha", "Hez"):
     other = "Hez" if tag == "Jotha" else "Jotha"
     g = lambda k: ch(f"{tag}.{k}")
     op, wd, bl, br, sm = g("mouth_open"), g("mouth_wide"), g("blink"), g("brow"), g("smile")
+    bl = np.clip(bl * BLINK_GAIN, 0, 1)
     root = ob(f"{tag}_Root")
     v2 = "mouth_open" in root.keys()
     if v2:
         # shape-key rig: custom props on the root drive Half/Open/O/Wide/Smile/BrowUp/Blink on every face mesh
-        half = np.clip(op / 0.5, 0, 1) * (1 - np.clip((op - 0.5) / 0.5, 0, 1)); full = np.clip((op - 0.5) / 0.5, 0, 1)
-        for prop, vals in (("mouth_half", half), ("mouth_open", full), ("mouth_o", op * (1 - wd) * 0.7), ("mouth_wide", op * wd * 0.6),
+        # JAW (desk knob, default 0.55) softens the baked ~16° Open key on CU/MCU.
+        jaw = np.clip(op * JAW, 0, 1)
+        half = np.clip(jaw / 0.5, 0, 1) * (1 - np.clip((jaw - 0.5) / 0.5, 0, 1))
+        full = np.clip((jaw - 0.5) / 0.5, 0, 1)
+        for prop, vals in (("mouth_half", half), ("mouth_open", full), ("mouth_o", jaw * (1 - wd) * 0.7), ("mouth_wide", op * wd * 0.6),
                            ("smile", np.clip(sm * 0.7, 0, 1)), ("brow_up", np.clip(br, 0, 1)), ("brow_frown", np.zeros(n)), ("blink", bl)):
             fcurve(root, f'["{prop}"]', 0, vals)
     else:
         mp = ob(f"{tag}_MouthPiv")
         fcurve(mp, "scale", 0, 0.82 + 0.28 * wd - 0.12 * op * (1 - wd) + 0.1 * sm)
-        fcurve(mp, "scale", 2, 0.12 + 1.0 * op * (1 - 0.3 * wd))
+        fcurve(mp, "scale", 2, 0.12 + JAW * op * (1 - 0.3 * wd))
         fcurve(mp, "scale", 1, np.ones(n))
-        fcurve(ob(f"{tag}_JawPiv"), "rotation_euler", 0, R(1) * 7 * op)
+        fcurve(ob(f"{tag}_JawPiv"), "rotation_euler", 0, R(1) * (7.0 * JAW) * op)
         for side in ("L", "R"):
             fcurve(ob(f"{tag}_LidPivUp{side}"), "rotation_euler", 0, R(1) * (-22 + 104 * bl - 8 * br))
             fcurve(ob(f"{tag}_LidPivLo{side}"), "rotation_euler", 0, R(1) * (28 - 18 * bl))
@@ -140,7 +150,8 @@ for tag in ("Jotha", "Hez"):
         else:   # older perf.npz: derive the same kind of schedule from mouth activity + the episode seed
             seed = int(D["seed"]) if "seed" in D.files else 7; hi = 0 if tag == "Jotha" else 1
             sp_s = gaze.speaking_from_mouth(D[f"{tag}.mouth_open"], FPS); sp_o = gaze.speaking_from_mouth(D[f"{other}.mouth_open"], FPS)
-            look = (gaze.look_schedule(sp_s, sp_o, FPS, seed, hi) * (1 - D[f"{tag}.glance"]))[START:END]
+            look = (gaze.look_schedule(sp_s, sp_o, FPS, seed, hi, partner_bias=LOOK_PARTNER) * (1 - D[f"{tag}.glance"]))[START:END]
+        look = gaze.bias_look(look, LOOK_PARTNER)
         noise = np.stack([R(1) * hx * 0.8, R(1) * hz * 0.8, R(1) * hy * 0.6], axis=1)
         s.frame_set(START + 1); bpy.context.view_layer.update()
         qd = gaze.look_quats(rig, root, heads[other], look, noise)
@@ -150,6 +161,7 @@ for tag in ("Jotha", "Hez"):
         for side, gg in (("R", g("gesture_r")), ("L", g("gesture_l"))):
             wt = bpy.data.objects.get(f"{tag}_Wrist{side}")
             if wt is None: continue
+            gg = gg * GESTURE
             z0 = rest(wt, "z0", wt.location.z); y0 = rest(wt, "y0", wt.location.y)
             fcurve(wt, "location", 2, z0 + 0.07 * gg); fcurve(wt, "location", 1, y0 + 0.03 * gg)
         continue
@@ -163,7 +175,7 @@ for tag in ("Jotha", "Hez"):
     sp = ob(f"{tag}_Spine"); b = g("breath"); lean = g("lean")
     fcurve(sp, "rotation_euler", 0, sp.get("rx0", 0.0) + R(1) * lean * (0.6 if v2 else 1.0))
     fcurve(sp, "scale", 0, 1 + 0.01 * b); fcurve(sp, "scale", 1, 1 + 0.012 * b); fcurve(sp, "scale", 2, 1 + 0.008 * b)
-    grr, gll, shr, wob = g("gesture_r"), g("gesture_l"), g("shrug"), g("hand_wobble")
+    grr, gll, shr, wob = g("gesture_r") * GESTURE, g("gesture_l") * GESTURE, g("shrug") * GESTURE, g("hand_wobble")
     for side, gg, sgn in (("R", grr, -1), ("L", gll, 1)):
         sh = ob(f"{tag}_Shoulder{side}"); el = ob(f"{tag}_Elbow{side}"); w = ob(f"{tag}_Wrist{side}")
         z0 = rest(sh, "z0", sh.location.z)
@@ -222,6 +234,10 @@ if os.environ.get("CAPLANTHE_ENGINE", "").lower() == "cycles":
 RES = arg("--res")
 if RES:
     s.render.resolution_x, s.render.resolution_y = map(int, RES.lower().split("x")); s.render.resolution_percentage = 100
+if ASPECT in ("1x1", "9x16"):
+    # landscape cameras are kept; only the sensor fit changes: square fits the vertical axis, tall keeps the
+    # landscape horizontal field of view so both hosts stay in frame
+    dc.data.sensor_fit = 'VERTICAL' if ASPECT == "1x1" else 'HORIZONTAL'
 TIMES = []
 def pre(scene, *a): TIMES.append(time.time())
 bpy.app.handlers.render_pre.append(pre)

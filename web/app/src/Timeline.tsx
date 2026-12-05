@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "./icons";
-import { CAM_MIME, insertShot, moveBoundary, placeSpan, snap, subjectOf, toSegs, type Seg } from "./shotEdit";
-import { allCams, describeCam } from "./shots";
-import type { Job } from "./types";
+import { CAM_MIME, insertShot, moveBoundary, placeSpan, snap, toSegs, type Seg } from "./shotEdit";
+import { allCams, describeCam, seatClass, shortCamName } from "./shots";
+import { hostNamesOf, type Job } from "./types";
 
 type Peaks = { jotha: Float32Array | null; hez: Float32Array | null };
 
@@ -25,36 +25,37 @@ function loudestOf(data: Float32Array) {
   return v;
 }
 
-// Draws only the visible slice of the track (start and size are fractions of the whole episode), so
-// the canvas stays one panel wide however far the timeline is zoomed in.
-function draw(canvas: HTMLCanvasElement, data: Float32Array | null, color: string, total: number, start: number, size: number) {
-  const width = Math.round(canvas.clientWidth);
-  const height = Math.round(canvas.clientHeight);
-  if (width < 2 || height < 2) return;
+// Draw the whole episode across the full content width so the waves scroll with the cut row.
+// Cap the bitmap width so extreme zoom stays cheap; CSS stretches it to the lane.
+function draw(canvas: HTMLCanvasElement, data: Float32Array | null, color: string, total: number) {
+  const cssW = Math.round(canvas.clientWidth);
+  const cssH = Math.round(canvas.clientHeight);
+  if (cssW < 2 || cssH < 2) return;
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = width * dpr;
-  canvas.height = height * dpr;
+  const maxBitmap = 8192;
+  const bitmapW = Math.min(cssW, maxBitmap);
+  canvas.width = Math.round(bitmapW * dpr);
+  canvas.height = Math.round(cssH * dpr);
   const g = canvas.getContext("2d");
   if (!g) return;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, width, height);
+  g.clearRect(0, 0, bitmapW, cssH);
   if (!data) return;
   const loudest = loudestOf(data);
   const perSec = data.length / total;
-  const first = start * total * perSec;
-  const span = (size * total * perSec) / width;          // samples under one pixel
+  const span = (total * perSec) / bitmapW;
   const stride = Math.max(1, Math.floor(span / 48));
-  const room = height - 8;
+  const room = cssH - 8;
   g.fillStyle = color;
-  for (let x = 0; x < width; x++) {
-    const a = Math.floor(first + x * span);
+  for (let x = 0; x < bitmapW; x++) {
+    const a = Math.floor(x * span);
     const b = Math.min(data.length, Math.floor(a + span));
     let peak = 0;
     for (let i = a; i < b; i += stride) peak = Math.max(peak, Math.abs(data[i]));
     const r = Math.min(1, peak / loudest);
     const h = Math.max(1, r * room);
     g.globalAlpha = r > 0.18 ? 1 : 0.4;
-    g.fillRect(x, (height - h) / 2, 1, h);
+    g.fillRect(x, (cssH - h) / 2, 1, h);
   }
   g.globalAlpha = 1;
 }
@@ -68,10 +69,6 @@ function clockLabel(t: number, step: number) {
   const m = Math.floor(t / 60);
   const s = t - m * 60;
   return m + ":" + (step < 1 ? s.toFixed(1).padStart(4, "0") : String(Math.floor(s)).padStart(2, "0"));
-}
-
-function shortName(cam: string) {
-  return cam.replace("Cam", "").replace("_", " ");
 }
 
 export function Timeline({
@@ -97,6 +94,8 @@ export function Timeline({
   newMove: string;
   locked: boolean;
 }) {
+  const names = hostNamesOf(job);
+  const shortName = (cam: string) => shortCamName(cam, names);
   const jRef = useRef<HTMLCanvasElement>(null);
   const hRef = useRef<HTMLCanvasElement>(null);
   const vpRef = useRef<HTMLDivElement>(null);
@@ -165,6 +164,9 @@ export function Timeline({
     if (!vp) return;
     const watch = new ResizeObserver(readView);
     watch.observe(vp);
+    // The dock grip changes the lane height; watch the wave rows so the canvases redraw.
+    if (jRef.current?.parentElement) watch.observe(jRef.current.parentElement);
+    if (hRef.current?.parentElement) watch.observe(hRef.current.parentElement);
     return () => watch.disconnect();
   }, []);
 
@@ -207,15 +209,11 @@ export function Timeline({
     if (x < vp.scrollLeft + 6 || x > vp.scrollLeft + vp.clientWidth - 24) vp.scrollLeft = x - vp.clientWidth * 0.25;
   }, [time, total]);
 
-  // Waveforms repaint when the data, the window or the lane size changes.
+  // Waveforms repaint when the data, zoom width or lane height changes.
   useLayoutEffect(() => {
-    const vp = vpRef.current;
-    if (!vp || !vp.scrollWidth) return;
-    const start = vp.scrollLeft / vp.scrollWidth;
-    const size = vp.clientWidth / vp.scrollWidth;
-    if (jRef.current) draw(jRef.current, peaks.jotha, "#ffb020", total, start, size);
-    if (hRef.current) draw(hRef.current, peaks.hez, "#2ad4c8", total, start, size);
-  }, [peaks, zoom, view, total]);
+    if (jRef.current) draw(jRef.current, peaks.jotha, "#ffb020", total);
+    if (hRef.current) draw(hRef.current, peaks.hez, "#2ad4c8", total);
+  }, [peaks, zoom, view.vw, view.vh, total]);
 
   const timeAt = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
@@ -348,108 +346,115 @@ export function Timeline({
 
   return (
     <div className={"timeline" + (scrubbing ? " scrubbing" : "")}>
-      <span className="tl-label" style={{ gridRow: 1 }}>Time</span>
-      <span className="tl-label" style={{ gridRow: 2 }}><Icon name="scissors" size={12} /> Cut</span>
-      <span className="tl-label jotha" style={{ gridRow: 3 }}><Icon name="mic" size={12} /> Jotha</span>
-      <span className="tl-label hez" style={{ gridRow: 4 }}><Icon name="mic" size={12} /> Hez</span>
-      <div className="tl-zoom" style={{ gridRow: 5 }} role="group" aria-label="Timeline zoom">
-        <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={zoom <= 1} onClick={() => zoomTo(zoom / ZOOM_STEP)}>
-          <Icon name="minus" size={12} />
-        </button>
-        <button type="button" aria-label="Zoom in" title="Zoom in (=)" disabled={zoom >= MAX_ZOOM} onClick={() => zoomTo(zoom * ZOOM_STEP)}>
-          <Icon name="plus" size={12} />
-        </button>
-        <button type="button" aria-label="Fit the whole episode" title="Fit all (\)" disabled={zoom <= 1} onClick={() => zoomTo(1)}>
-          <Icon name="fit" size={12} />
-        </button>
-      </div>
+      <div className="tl-body">
+        <div className="tl-labels" aria-hidden="true">
+          <span className="tl-label">Time</span>
+          <span className="tl-label"><Icon name="scissors" size={12} /> Cut</span>
+          <span className="tl-label jotha"><Icon name="mic" size={12} /> {names.Jotha}</span>
+          <span className="tl-label hez"><Icon name="mic" size={12} /> {names.Hez}</span>
+        </div>
 
-      <div
-        className="tl-viewport"
-        ref={vpRef}
-        onScroll={() => {
-          if (!frame.current) frame.current = requestAnimationFrame(() => { frame.current = 0; readView(); });
-        }}
-      >
-        <div className="tl-content" style={{ width: pct(zoom) }} onPointerDown={beginScrub}>
-          <div className="ruler" aria-hidden="true">
-            {ticks.map((t) => (
-              <em key={t} style={{ left: pct(t / total) }}>{clockLabel(t, step)}</em>
-            ))}
-          </div>
-          <div
-            className={"lane-track shots" + (ghost ? " receiving" : "") + (dragCam && !locked ? " droppable" : "")}
-            data-testid="cut-row"
-            onDragOver={(e) => {
-              if (locked || !carriesCamera(e)) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "copy";
-              const cam = cameraOf(e);
-              if (!cam) return;
-              const span = placeSpan(timeAt(e.clientX, e.currentTarget), total);
-              setGhost((g) => (g && g.t0 === span.t0 && g.t1 === span.t1 && g.cam === cam ? g : { ...span, cam }));
-            }}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setGhost(null);
-            }}
-            onDrop={(e) => {
-              if (locked) return;
-              e.preventDefault();
-              const cam = cameraOf(e);
-              setGhost(null);
-              if (!cam) return;
-              const at = timeAt(e.clientX, e.currentTarget);
-              const next = insertShot(toSegs(job.shots), cam, newMove, at, total);
-              onCommit(next.segs, next.index, "Added " + describeCam(cam).title + " at " + next.segs[next.index].t0.toFixed(1) + "s.");
-            }}
-          >
-            {segs.map((s, i) => {
-              const who = subjectOf(s.cam);
-              return (
-                <div
-                  key={i}
-                  className={"shot " + (who === "Jotha" || who === "Hez" ? who.toLowerCase() : "both") + (i === selected ? " sel" : "")}
-                  style={{ left: pct(s.t0 / total), width: Math.max(0.4, (100 * (s.t1 - s.t0)) / total) + "%" }}
-                  title={describeCam(s.cam).title + " · " + s.move + "  " + s.t0.toFixed(1) + "–" + s.t1.toFixed(1) + "s"}
-                  onClick={() => {
-                    // A scrub that starts on a shot should not also select it.
-                    if (movedInScrub.current) movedInScrub.current = false;
-                    else onSelect(i);
-                  }}
-                >
-                  <span className="shot-name">{shortName(s.cam)} · {s.move}</span>
-                  {i < segs.length - 1 && !locked && (
-                    <i className="shot-trim" aria-label={"Trim " + shortName(s.cam)} onPointerDown={(e) => startTrim(e, i)} />
-                  )}
-                </div>
-              );
-            })}
-            {ghost && (
-              <div className="shot-ghost" style={{ left: pct(ghost.t0 / total), width: pct((ghost.t1 - ghost.t0) / total) }}>
-                {shortName(ghost.cam)} · {snap(ghost.t0).toFixed(1)}s
+        <div
+          className="tl-viewport"
+          ref={vpRef}
+          onScroll={() => {
+            if (!frame.current) frame.current = requestAnimationFrame(() => { frame.current = 0; readView(); });
+          }}
+        >
+          <div className="tl-content" style={{ width: pct(zoom) }} onPointerDown={beginScrub}>
+            <div className="tl-lanes">
+              <div className="ruler" aria-hidden="true">
+                {ticks.map((t) => (
+                  <em key={t} style={{ left: pct(t / total) }}>{clockLabel(t, step)}</em>
+                ))}
               </div>
-            )}
+              <div
+                className={"lane-track shots" + (ghost ? " receiving" : "") + (dragCam && !locked ? " droppable" : "")}
+                data-testid="cut-row"
+                onDragOver={(e) => {
+                  if (locked || !carriesCamera(e)) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  const cam = cameraOf(e);
+                  if (!cam) return;
+                  const span = placeSpan(timeAt(e.clientX, e.currentTarget), total);
+                  setGhost((g) => (g && g.t0 === span.t0 && g.t1 === span.t1 && g.cam === cam ? g : { ...span, cam }));
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setGhost(null);
+                }}
+                onDrop={(e) => {
+                  if (locked) return;
+                  e.preventDefault();
+                  const cam = cameraOf(e);
+                  setGhost(null);
+                  if (!cam) return;
+                  const at = timeAt(e.clientX, e.currentTarget);
+                  const next = insertShot(toSegs(job.shots), cam, newMove, at, total);
+                  onCommit(next.segs, next.index, "Added " + describeCam(cam, names).title + " at " + next.segs[next.index].t0.toFixed(1) + "s.");
+                }}
+              >
+                {segs.map((s, i) => {
+                  return (
+                    <div
+                      key={i}
+                      className={"shot " + seatClass(s.cam) + (s.hold ? " held" : "") + (i === selected ? " sel" : "")}
+                      style={{ left: pct(s.t0 / total), width: Math.max(0.4, (100 * (s.t1 - s.t0)) / total) + "%" }}
+                      title={describeCam(s.cam, names).title + " · " + s.move + (s.move_speed && s.move_speed !== 1 ? " " + s.move_speed + "×" : "") + (s.hold ? " · held" : "") + (s.punch?.length ? " · punch" : "") + "  " + s.t0.toFixed(1) + "–" + s.t1.toFixed(1) + "s"}
+                      onClick={() => {
+                        // A scrub that starts on a shot should not also select it.
+                        if (movedInScrub.current) movedInScrub.current = false;
+                        else onSelect(i);
+                      }}
+                    >
+                      <span className="shot-name">{shortName(s.cam)} · {s.move}</span>
+                      {i < segs.length - 1 && !locked && (
+                        <i className="shot-trim" aria-label={"Trim " + shortName(s.cam)} onPointerDown={(e) => startTrim(e, i)} />
+                      )}
+                    </div>
+                  );
+                })}
+                {ghost && (
+                  <div className="shot-ghost" style={{ left: pct(ghost.t0 / total), width: pct((ghost.t1 - ghost.t0) / total) }}>
+                    {shortName(ghost.cam)} · {snap(ghost.t0).toFixed(1)}s
+                  </div>
+                )}
+              </div>
+              <div className="lane-track wave wave-jotha">
+                <canvas ref={jRef} />
+              </div>
+              <div className="lane-track wave wave-hez">
+                <canvas ref={hRef} />
+              </div>
+            </div>
+            <div className="playhead" style={{ left: pct(Math.min(1, time / total)) }} />
           </div>
-          <div className="lane-track wave">
-            <canvas ref={jRef} style={{ width: view.vw || "100%" }} />
-          </div>
-          <div className="lane-track wave">
-            <canvas ref={hRef} style={{ width: view.vw || "100%" }} />
-          </div>
-          <div className="playhead" style={{ left: pct(Math.min(1, time / total)) }} />
         </div>
       </div>
 
-      <div className={"tl-nav" + (zoom > 1 ? " zoomed" : "") + (navDrag ? " dragging" : "")} ref={navRef} style={{ gridRow: 5 }} onPointerDown={clickNav} data-testid="timeline-nav">
-        <div
-          className="tl-thumb"
-          style={{ left: pct(thumbStart), width: pct(1 / zoom) }}
-          title={zoom > 1 ? "Drag to pan, drag an edge to expand or squeeze, double-click to fit" : "The whole episode"}
-          onPointerDown={(e) => zoom > 1 && dragNav(e, "pan")}
-          onDoubleClick={() => zoomTo(1)}
-        >
-          <i className="tl-edge left" onPointerDown={(e) => dragNav(e, "left")} />
-          <i className="tl-edge right" onPointerDown={(e) => dragNav(e, "right")} />
+      <div className="tl-foot">
+        <div className="tl-zoom" role="group" aria-label="Timeline zoom">
+          <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={zoom <= 1} onClick={() => zoomTo(zoom / ZOOM_STEP)}>
+            <Icon name="minus" size={12} />
+          </button>
+          <button type="button" aria-label="Zoom in" title="Zoom in (=)" disabled={zoom >= MAX_ZOOM} onClick={() => zoomTo(zoom * ZOOM_STEP)}>
+            <Icon name="plus" size={12} />
+          </button>
+          <button type="button" aria-label="Fit the whole episode" title="Fit all (\)" disabled={zoom <= 1} onClick={() => zoomTo(1)}>
+            <Icon name="fit" size={12} />
+          </button>
+        </div>
+        <div className={"tl-nav" + (zoom > 1 ? " zoomed" : "") + (navDrag ? " dragging" : "")} ref={navRef} onPointerDown={clickNav} data-testid="timeline-nav">
+          <div
+            className="tl-thumb"
+            style={{ left: pct(thumbStart), width: pct(1 / zoom) }}
+            title={zoom > 1 ? "Drag to pan, drag an edge to expand or squeeze, double-click to fit" : "The whole episode"}
+            onPointerDown={(e) => zoom > 1 && dragNav(e, "pan")}
+            onDoubleClick={() => zoomTo(1)}
+          >
+            <i className="tl-edge left" onPointerDown={(e) => dragNav(e, "left")} />
+            <i className="tl-edge right" onPointerDown={(e) => dragNav(e, "right")} />
+          </div>
         </div>
       </div>
     </div>

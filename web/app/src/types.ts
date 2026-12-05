@@ -5,12 +5,31 @@ export type Shot = {
   holder: string | null;
   t0: number;
   t1: number;
+  move_speed?: number;   // 0.25..4, 1 = the move runs the whole shot
+  hold?: boolean;        // the cut keeps this shot when the episode is recut
+  punch?: number[];      // punch-in times in seconds (absolute)
 };
+
+export type Host = "Jotha" | "Hez";
+
+export type HostNames = Record<Host, string>;
+
+export const HOSTS: Host[] = ["Jotha", "Hez"];
+
+export const DEFAULT_HOST_NAMES: HostNames = { Jotha: "Host A", Hez: "Host B" };
+
+export function hostNamesOf(job: { host_names?: Partial<HostNames> | null } | null | undefined): HostNames {
+  return {
+    Jotha: (job?.host_names?.Jotha || "").trim() || DEFAULT_HOST_NAMES.Jotha,
+    Hez: (job?.host_names?.Hez || "").trim() || DEFAULT_HOST_NAMES.Hez,
+  };
+}
 
 export type Job = {
   id: string;
   jotha_name: string;
   hez_name: string;
+  host_names: HostNames;
   title: string;
   seconds: number;
   fps: number;
@@ -37,9 +56,45 @@ export type Job = {
   cast: Record<Host, { name: string } | null>;
   cast_rev: number;
   look: Look | null;
+  performance?: Performance;
+  titles?: Titles;
+  captions?: CaptionCue[];
+  titles_rev?: number;
+  performance_rev?: number;
+  aspect?: Aspect;
+  format_res?: string;
+  eta_seconds?: number | null;
+  last_outputs?: Partial<Record<"still" | "preview" | "export", OutputInfo>>;
 };
 
-export type Host = "Jotha" | "Hez";
+export type Aspect = "16x9" | "1x1" | "9x16";
+
+export type Performance = {
+  jaw: number;
+  gesture: number;
+  look_partner: number;
+  blink: number;
+};
+
+export const DEFAULT_PERFORMANCE: Performance = { jaw: 0.55, gesture: 1, look_partner: 0.5, blink: 1 };
+
+export type Titles = {
+  intro: string;
+  outro: string;
+  lower_thirds: boolean;
+};
+
+export type CaptionCue = {
+  t0: number;
+  t1: number;
+  text: string;
+};
+
+export type OutputInfo = {
+  path: string;
+  mtime: number;
+  kind: "still" | "preview" | "export";
+};
 
 export type Look = {
   key: number;
@@ -47,6 +102,8 @@ export type Look = {
   sides: number;
   amber: number;
   exposure: number;
+  cove: number;    // 0 warm brown .. 1 cool gray-blue
+  props: number;   // 1 shows the desk props, 0 clears the desk
 };
 
 export type Preset = Look & {

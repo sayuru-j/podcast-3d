@@ -19,11 +19,13 @@ export function Home({
   reading: boolean;
   err: string;
   onOpen: (job: Job) => void;
-  onCreate: (title: string, jotha: File, hez: File) => void;
+  onCreate: (title: string, jotha: File, hez: File, hosts: { jotha: string; hez: string }) => void;
   onRename: (job: Job, title: string) => Promise<boolean>;
   onRemove: (job: Job) => Promise<void>;
 }) {
   const [title, setTitle] = useState("");
+  const [hostA, setHostA] = useState("");
+  const [hostB, setHostB] = useState("");
   const [jotha, setJotha] = useState<File | null>(null);
   const [hez, setHez] = useState<File | null>(null);
   const [editingId, setEditingId] = useState("");
@@ -36,25 +38,33 @@ export function Home({
     <main className="home">
       <section className="home-new">
         <h2>New project</h2>
-        <p>Name it, add one track per host, and the desk cuts the episode for you.</p>
+        <p>Name the episode and both hosts, add one track each, and the desk cuts it for you.</p>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (jotha && hez && ready) onCreate(title.trim(), jotha, hez);
+            if (jotha && hez && ready) onCreate(title.trim(), jotha, hez, { jotha: hostA.trim(), hez: hostB.trim() });
           }}
         >
           <label className="field">
             <span>Project name</span>
             <input type="text" maxLength={60} placeholder="Episode 12" value={title} onChange={(e) => setTitle(e.target.value)} />
           </label>
+          <label className="field">
+            <span>First host</span>
+            <input type="text" maxLength={40} placeholder="Host A" value={hostA} onChange={(e) => setHostA(e.target.value)} />
+          </label>
           <label className="drop jotha">
-            <span><Icon name="mic" size={13} /> Jotha</span>
-            <strong>{jotha?.name || "Choose his track"}</strong>
+            <span><Icon name="mic" size={13} /> Track</span>
+            <strong>{jotha?.name || "Choose their track"}</strong>
             <input type="file" accept={audioTypes} onChange={(e) => setJotha(e.target.files?.[0] || null)} />
           </label>
+          <label className="field">
+            <span>Second host</span>
+            <input type="text" maxLength={40} placeholder="Host B" value={hostB} onChange={(e) => setHostB(e.target.value)} />
+          </label>
           <label className="drop hez">
-            <span><Icon name="mic" size={13} /> Hez</span>
-            <strong>{hez?.name || "Choose his track"}</strong>
+            <span><Icon name="mic" size={13} /> Track</span>
+            <strong>{hez?.name || "Choose their track"}</strong>
             <input type="file" accept={audioTypes} onChange={(e) => setHez(e.target.files?.[0] || null)} />
           </label>
           <button type="submit" className="primary with-icon wide" disabled={!ready}>
@@ -105,6 +115,8 @@ export function Home({
                   <>
                     <b>{projectTitle(row)}</b>
                     <small>
+                      {(row.host_names?.Jotha || "Host A") + " · " + (row.host_names?.Hez || "Host B")}
+                      {" · "}
                       {row.seconds.toFixed(1)}s · {row.shots.length} shots{row.shots_edited ? " · edited" : ""} ·{" "}
                       {new Date(row.created * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                     </small>

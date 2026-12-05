@@ -1,8 +1,15 @@
-"""Set the studio light energies and exposure on the current blend. Does not move meshes.
+"""Set the studio light energies, exposure, cove tint and desk props on the current blend. Does not move meshes.
 
-    blender -b scene/caplanthe.blend -P scripts/apply_look_knobs.py -- --key 420 --graze 2400 --sides 700 --amber 700 --exposure 0
+    blender -b scene/caplanthe.blend -P scripts/apply_look_knobs.py -- --key 420 --graze 2400 --sides 700 --amber 700 --exposure 0 \
+            [--cove 0..1] [--props 0|1]
+
+--cove   0 = warm brown, 1 = cool gray-blue. Tints the 'CovePaper' material base colour and the world background
+         (only when given; each is skipped if absent).
+--props  0 hides the desk clutter (Mug, MugHandle, Notebook, NBCover, StackBook, Headphones, LP_Mug, LP_Book,
+         LP_Notebook, LP_Plant, LP_Headphones, with digit / .001 suffixes); 1 shows it again. Chairs, mics, hosts,
+         cameras, lights, Cove, Slats and Table are never touched.
 """
-import bpy, sys
+import bpy, sys, re
 
 def arg(flag, default, cast=float):
     if flag not in sys.argv:
@@ -29,5 +36,50 @@ for name, energy in ENERGY.items():
 print(f"LOOK exposure {scene.view_settings.exposure:.2f}")
 if missing:
     print("LOOK missing " + " ".join(missing))
+
+# ------------------------------------------------------------ cove tint
+WARM = (0.090, 0.075, 0.065)      # warm brown (the build_studio CovePaper colour)
+COOL = (0.065, 0.082, 0.105)      # cool gray-blue, similar luminance
+COVE = arg("--cove", None)
+if COVE is not None:
+    k = min(1.0, max(0.0, COVE))
+    col = tuple(WARM[i] + (COOL[i] - WARM[i]) * k for i in range(3))
+    mat = bpy.data.materials.get("CovePaper")
+    if mat is not None:
+        mat.diffuse_color = (*col, 1.0)
+        if mat.use_nodes:
+            for node in mat.node_tree.nodes:
+                if node.type == 'BSDF_PRINCIPLED':
+                    node.inputs["Base Color"].default_value = (*col, 1.0)
+        print(f"LOOK CovePaper cove={k:.2f}")
+    else:
+        print("LOOK missing CovePaper")
+    world = scene.world
+    if world is not None and world.use_nodes:
+        bg = next((n for n in world.node_tree.nodes if n.type == 'BACKGROUND'), None)
+        if bg is not None:
+            # keep the world's brightness: remember its original level once, then re-tint it
+            if "knob_bg_lum" not in world:
+                c0 = bg.inputs["Color"].default_value
+                world["knob_bg_lum"] = 0.2126 * c0[0] + 0.7152 * c0[1] + 0.0722 * c0[2]
+            lum = float(world["knob_bg_lum"])
+            wl = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
+            bg.inputs["Color"].default_value = (*(c / wl * lum for c in col), 1.0)
+            print(f"LOOK World cove={k:.2f}")
+
+# ------------------------------------------------------------ props
+PROPS = arg("--props", None, int)
+CLUTTER = {"Mug", "MugHandle", "Notebook", "NBCover", "StackBook", "Headphones",
+           "LP_Mug", "LP_Book", "LP_Notebook", "LP_Plant", "LP_Headphones"}
+if PROPS is not None:
+    changed = []
+    for o in bpy.data.objects:
+        base = re.sub(r"\.\d+$", "", o.name)        # Blender duplicate suffix
+        base = re.sub(r"\d+$", "", base)            # Notebook0, StackBook2, ...
+        if base in CLUTTER:
+            hide = not PROPS
+            o.hide_render = hide; o.hide_viewport = hide
+            changed.append(o.name)
+    print(f"LOOK props {'shown' if PROPS else 'hidden'}: {len(changed)} objects")
 bpy.ops.wm.save_mainfile()
 print("LOOK saved")

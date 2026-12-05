@@ -1,8 +1,8 @@
-import type { Job } from "./types";
+import type { Host, HostNames, Job } from "./types";
+import { DEFAULT_HOST_NAMES } from "./types";
 
 export type Shot = Job["shots"][number];
 
-// Mirrors the camera rig in scripts/build_scene.py (lenses) and the moves in scripts/render_chunk.py.
 // Whole-episode cuts. The desk rebuilds the shot list from the two voices.
 export const cutStyles = [
   { id: "podcast", name: "Podcast", blurb: "Locked-off. A two-shot, then a medium shot of whoever is talking." },
@@ -26,28 +26,28 @@ export const cameraMoves = [
   { name: "Static", shows: "Holds still." },
 ];
 
-// The nine cameras a shot can use, grouped for the palette.
-export const palette = [
+// The nine cameras a shot can use, grouped for the palette. Item names are filled per project.
+const paletteBase = [
   { label: "Set", items: [
     { cam: "CamWide", name: "Wide", sub: "40 mm" },
     { cam: "CamTwo", name: "Two-shot", sub: "38 mm" },
     { cam: "CamTable", name: "Table", sub: "40 mm" },
   ] },
   { label: "Close-up", items: [
-    { cam: "CamCU_Jotha", name: "Jotha", sub: "70 mm" },
-    { cam: "CamCU_Hez", name: "Hez", sub: "70 mm" },
+    { cam: "CamCU_Jotha", name: "Host A", sub: "70 mm" },
+    { cam: "CamCU_Hez", name: "Host B", sub: "70 mm" },
   ] },
   { label: "Medium close-up", items: [
-    { cam: "CamMCU_Jotha", name: "Jotha", sub: "45 mm" },
-    { cam: "CamMCU_Hez", name: "Hez", sub: "45 mm" },
+    { cam: "CamMCU_Jotha", name: "Host A", sub: "45 mm" },
+    { cam: "CamMCU_Hez", name: "Host B", sub: "45 mm" },
   ] },
   { label: "Over the shoulder", items: [
-    { cam: "CamOTS_Jotha", name: "On Jotha", sub: "45 mm" },
-    { cam: "CamOTS_Hez", name: "On Hez", sub: "45 mm" },
+    { cam: "CamOTS_Jotha", name: "On Host A", sub: "45 mm" },
+    { cam: "CamOTS_Hez", name: "On Host B", sub: "45 mm" },
   ] },
 ];
 
-export const allCams = palette.flatMap((g) => g.items.map((i) => i.cam));
+export const allCams = paletteBase.flatMap((g) => g.items.map((i) => i.cam));
 
 export const moveOptions = [
   { value: "static", label: "Static" },
@@ -57,22 +57,66 @@ export const moveOptions = [
 
 const other = (host: string) => (host === "Jotha" ? "Hez" : "Jotha");
 
-export function describeCam(cam: string): { title: string; lens: number | null } {
+function camHost(cam: string): Host | null {
+  const hit = cam.match(/^Cam(?:MCU|CU|OTS)_(Jotha|Hez)$/);
+  return hit ? (hit[1] as Host) : null;
+}
+
+function itemName(cam: string, names: HostNames) {
+  const hit = cam.match(/^Cam(MCU|CU|OTS)_(Jotha|Hez)$/);
+  if (!hit) return null;
+  const [, kind, host] = hit;
+  const label = names[host as Host];
+  return kind === "OTS" ? "On " + label : label;
+}
+
+export function paletteFor(names?: HostNames | null) {
+  const n = names || DEFAULT_HOST_NAMES;
+  return paletteBase.map((group) => ({
+    ...group,
+    items: group.items.map((item) => {
+      const name = itemName(item.cam, n);
+      return name ? { ...item, name } : item;
+    }),
+  }));
+}
+
+/** @deprecated Prefer paletteFor(hostNamesOf(job)) so chip labels follow the project. */
+export const palette = paletteFor(DEFAULT_HOST_NAMES);
+
+export function describeCam(cam: string, names?: HostNames | null): { title: string; lens: number | null } {
+  const n = names || DEFAULT_HOST_NAMES;
   if (cam === "CamWide") return { title: "Wide", lens: 40 };
   if (cam === "CamTwo") return { title: "Two-shot", lens: 38 };
   if (cam === "CamTable") return { title: "Table", lens: 40 };
-  const hit = cam.match(/^Cam(MCU|CU|OTS)_(\w+)$/);
+  const hit = cam.match(/^Cam(MCU|CU|OTS)_(Jotha|Hez)$/);
   if (!hit) return { title: cam, lens: null };
   const [, kind, host] = hit;
-  if (kind === "CU") return { title: "Close-up · " + host, lens: 70 };
-  if (kind === "MCU") return { title: "Medium close-up · " + host, lens: 45 };
-  return { title: "Over " + other(host) + "'s shoulder · on " + host, lens: 45 };
+  const self = n[host as Host];
+  const peer = n[other(host) as Host];
+  if (kind === "CU") return { title: "Close-up · " + self, lens: 70 };
+  if (kind === "MCU") return { title: "Medium close-up · " + self, lens: 45 };
+  return { title: "Over " + peer + "'s shoulder · on " + self, lens: 45 };
 }
 
-export function summarizeCut(shots: Shot[]) {
+export function shortCamName(cam: string, names?: HostNames | null) {
+  const n = names || DEFAULT_HOST_NAMES;
+  if (cam === "CamWide") return "Wide";
+  if (cam === "CamTwo") return "Two";
+  if (cam === "CamTable") return "Table";
+  const hit = cam.match(/^Cam(MCU|CU|OTS)_(Jotha|Hez)$/);
+  if (!hit) return cam.replace("Cam", "").replace("_", " ");
+  const [, kind, host] = hit;
+  const self = n[host as Host];
+  if (kind === "CU") return "CU " + self;
+  if (kind === "MCU") return "MCU " + self;
+  return "OTS " + self;
+}
+
+export function summarizeCut(shots: Shot[], names?: HostNames | null) {
   const rows = new Map<string, { cam: string; title: string; lens: number | null; count: number; seconds: number }>();
   for (const s of shots) {
-    const row = rows.get(s.cam) ?? { cam: s.cam, ...describeCam(s.cam), count: 0, seconds: 0 };
+    const row = rows.get(s.cam) ?? { cam: s.cam, ...describeCam(s.cam, names), count: 0, seconds: 0 };
     row.count += 1;
     row.seconds += s.t1 - s.t0;
     rows.set(s.cam, row);
@@ -83,4 +127,9 @@ export function summarizeCut(shots: Shot[]) {
 export function activeCam(shots: Shot[], t: number) {
   const hit = shots.find((s) => t >= s.t0 && t < s.t1) || shots[shots.length - 1];
   return hit?.cam ?? "";
+}
+
+export function seatClass(cam: string) {
+  const host = camHost(cam);
+  return host ? host.toLowerCase() : "both";
 }

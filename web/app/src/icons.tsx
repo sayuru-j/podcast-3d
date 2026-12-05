@@ -26,6 +26,8 @@ const paths: Record<string, ReactNode> = {
   undo: <><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></>,
   redo: <><path d="m15 14 5-5-5-5" /><path d="M20 9H10a6 6 0 0 0 0 12h3" /></>,
   pencil: <><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="m13 5 4 4" /></>,
+  chevronLeft: <path d="M14 6 8 12l6 6" />,
+  chevronRight: <path d="M10 6l6 6-6 6" />,
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof paths; size?: number }) {

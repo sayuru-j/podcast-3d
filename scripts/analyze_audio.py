@@ -321,11 +321,16 @@ def perform(feat, speaking, holder, fps, seed):
         ch[f"{host}.gesture_l"] = np.clip(bump(n, gL, 0) + both, 0, 1)
         ch[f"{host}.shrug"] = np.clip(bump(n, sh, 0), 0, 1)
         ch[f"{host}.hand_wobble"] = (noise1(t * 2.5, seed + 101 + hi)).astype(np.float32)
-        ch[f"{host}.smile"] = np.clip(0.3 + 0.4 * lis_s * (0.5 + 0.5 * noise1(t * 0.4, seed + 111 + hi)), 0, 1).astype(np.float32)
+        # Laughter proxy: short loudness spikes while speaking lift the smile channel.
+        laugh = smooth_ar(np.clip((lv - 0.72) * 3.5, 0, 1) * sp, 0.75, 0.18)
+        ch[f"{host}.smile"] = np.clip(
+            0.3 + 0.4 * lis_s * (0.5 + 0.5 * noise1(t * 0.4, seed + 111 + hi)) + 0.55 * laugh, 0, 1
+        ).astype(np.float32)
     return ch
 
 def _speech_sig(jotha, hez, fps, max_seconds):
-    parts = [str(fps), repr(float(max_seconds))]
+    # "v2" bumps the cache when mouth/smile feature math changes (fricative gate + laughter smile).
+    parts = ["v2", str(fps), repr(float(max_seconds))]
     for p in (jotha, hez):
         st = os.stat(p)
         parts.append(f"{st.st_size}:{st.st_mtime_ns}")
@@ -395,7 +400,10 @@ def main():
             zz = zcr[sp] if sp.any() else zcr
             lo, hi = (np.percentile(zz, 10), np.percentile(zz, 90)) if len(zz) else (0, 1)
             wide = smooth_ar(np.clip((zcr - lo) / max(1e-4, hi - lo), 0, 1), 0.5, 0.3)
-            feat[h] = dict(level=lv, open=op.astype(np.float32), wide=wide.astype(np.float32))
+            # Soften closed-mouth chatter: high ZCR + mid level ≈ fricative/sibilant, keep lips nearer shut.
+            fric = wide * np.clip(1.0 - np.abs(lv - 0.45) / 0.35, 0, 1)
+            op = (op * (1.0 - 0.55 * fric)).astype(np.float32)
+            feat[h] = dict(level=lv, open=op, wide=wide.astype(np.float32))
         _save_speech(cache, sig, n, feat, speaking, level)
     shots, holder = direct(speaking, level, a.fps, a.seed, style=a.style)
     if a.shots_only:
