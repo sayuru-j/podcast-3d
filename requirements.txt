@@ -1,0 +1,7 @@
+# Python packages for the scripts that run outside Blender
+# (analyze_audio, run_episode, gaze, make_overlay, make_textures).
+# Blender ships its own Python with bpy/mathutils/numpy.
+# The desk server (web/server.py) uses only the standard library.
+# Use Python 3.10-3.12: web/server.py imports cgi, which Python 3.13 removed.
+numpy
+Pillow
