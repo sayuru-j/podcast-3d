@@ -5,9 +5,9 @@
 
 --cove   0 = warm brown, 1 = cool gray-blue. Tints the 'CovePaper' material base colour and the world background
          (only when given; each is skipped if absent).
---props  0 hides the desk clutter (Mug, MugHandle, Notebook, NBCover, StackBook, Headphones, LP_Mug, LP_Book,
-         LP_Notebook, LP_Plant, LP_Headphones, with digit / .001 suffixes); 1 shows it again. Chairs, mics, hosts,
-         cameras, lights, Cove, Slats and Table are never touched.
+--props  0 hides the desk clutter (mug, books/LP_Books, notebooks, headphones, plant, and the procedural
+         StackBook/Notebook stand-ins); 1 shows it again. Chairs, mics, hosts, cameras, lights, Cove, Slats
+         and Table are never touched.
 """
 import bpy, sys, re
 
@@ -69,14 +69,21 @@ if COVE is not None:
 
 # ------------------------------------------------------------ props
 PROPS = arg("--props", None, int)
-CLUTTER = {"Mug", "MugHandle", "Notebook", "NBCover", "StackBook", "Headphones",
-           "LP_Mug", "LP_Book", "LP_Notebook", "LP_Plant", "LP_Headphones"}
+# Prefixes: low-poly books are LP_Books; notebooks are LP_Notebook0 / LP_Notebook1.
+CLUTTER_PREFIXES = (
+    "Mug", "MugHandle", "Notebook", "NBCover", "StackBook", "Headphones", "Journal", "Pen", "Books",
+    "LP_Mug", "LP_Book", "LP_Books", "LP_Note", "LP_Notebook", "LP_Plant", "LP_Headphones", "LP_HP",
+)
+def is_clutter(name):
+    base = re.sub(r"\.\d+$", "", name)
+    for p in CLUTTER_PREFIXES:
+        if base == p or base.startswith(p) and (len(base) == len(p) or not base[len(p)].isalpha()):
+            return True
+    return False
 if PROPS is not None:
     changed = []
     for o in bpy.data.objects:
-        base = re.sub(r"\.\d+$", "", o.name)        # Blender duplicate suffix
-        base = re.sub(r"\d+$", "", base)            # Notebook0, StackBook2, ...
-        if base in CLUTTER:
+        if is_clutter(o.name):
             hide = not PROPS
             o.hide_render = hide; o.hide_viewport = hide
             changed.append(o.name)

@@ -361,16 +361,21 @@ def _write_titles_ass(job, res, frames=None):
     """Write the ASS file (intro/outro, host lower-thirds, captions) with scripts/make_titles.py.
     Returns its path, or "" when there is nothing to show."""
     titles, captions = _titles(job), _captions(job)
-    if not (titles["intro"] or titles["outro"] or titles["lower_thirds"] or captions):
+    out = os.path.join(JOBS, job["id"], "titles.ass")
+    # Intro/outro are only what the user typed — never the project title.
+    intro = titles["intro"].strip()
+    outro = titles["outro"].strip()
+    if not (intro or outro or titles["lower_thirds"] or captions):
+        if os.path.isfile(out):
+            os.remove(out)
         return ""
     paths = _plan_paths(job)
     shots = paths["edit_edl"] if os.path.isfile(paths["edit_edl"]) else paths["auto_edl"]
-    out = os.path.join(JOBS, job["id"], "titles.ass")
     names = _host_names(job)
     cfg = {
         "out": out, "res": res, "fps": int(job.get("fps") or 24),
         "frames": int(frames if frames else job.get("frames") or 0),
-        "intro": titles["intro"], "outro": titles["outro"], "lower_thirds": titles["lower_thirds"],
+        "intro": intro, "outro": outro, "lower_thirds": titles["lower_thirds"],
         "hosts": {tag: names[tag] for tag in TAGS},
         "shots": shots if os.path.isfile(shots) else [],
         "captions": captions,

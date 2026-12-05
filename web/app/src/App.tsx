@@ -911,11 +911,31 @@ export function App() {
                 <h2>Titles</h2>
                 <label className="field">
                   <span>Intro</span>
-                  <input type="text" maxLength={80} value={introText} placeholder="Shown for the first seconds" onChange={(e) => setIntroText(e.target.value)} onBlur={() => { if (introText !== (job?.titles?.intro ?? "")) void saveTitles({ intro: introText }); }} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+                  <input
+                    type="text"
+                    name="episode-intro"
+                    autoComplete="off"
+                    maxLength={80}
+                    value={introText}
+                    placeholder="Leave blank for no intro"
+                    onChange={(e) => setIntroText(e.target.value)}
+                    onBlur={() => { if (introText !== (job?.titles?.intro ?? "")) void saveTitles({ intro: introText }); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                  />
                 </label>
                 <label className="field">
                   <span>Outro</span>
-                  <input type="text" maxLength={80} value={outroText} placeholder="Shown at the end" onChange={(e) => setOutroText(e.target.value)} onBlur={() => { if (outroText !== (job?.titles?.outro ?? "")) void saveTitles({ outro: outroText }); }} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+                  <input
+                    type="text"
+                    name="episode-outro"
+                    autoComplete="off"
+                    maxLength={80}
+                    value={outroText}
+                    placeholder="Leave blank for no outro"
+                    onChange={(e) => setOutroText(e.target.value)}
+                    onBlur={() => { if (outroText !== (job?.titles?.outro ?? "")) void saveTitles({ outro: outroText }); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                  />
                 </label>
                 <label className="check">
                   <input type="checkbox" checked={!!job?.titles?.lower_thirds} onChange={(e) => void saveTitles({ lower_thirds: e.target.checked })} />
