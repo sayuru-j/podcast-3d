@@ -219,20 +219,33 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .guide-row.on { border-color: var(--accent); background: var(--accent-wash); }
 .guide-row.on .guide-title { color: #fff; font-weight: 600; }
 .tabs {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 36px; position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: stretch; position: sticky; top: 0; z-index: 1;
   border-bottom: 1px solid var(--line); background: var(--panel); flex: 0 0 auto;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
 }
+.tabs::-webkit-scrollbar { height: 6px; }
+.tabs::-webkit-scrollbar-thumb { background: #333; border-radius: 99px; }
 .tabs.rail {
-  grid-template-columns: 1fr; grid-auto-rows: 44px; border-bottom: 0; height: 100%;
-  align-content: start;
+  flex-direction: column; overflow: hidden; border-bottom: 0; height: 100%;
 }
-.tabs button { height: 44px; width: 100%; border: 0; border-radius: 0; background: transparent; color: var(--muted); min-width: 0; }
+.tabs button {
+  height: 44px; flex: 0 0 auto; border: 0; border-radius: 0; background: transparent; color: var(--muted);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 12px; white-space: nowrap; font-size: 12px; font-weight: 560;
+}
 .tabs button:hover:not(:disabled) { background: transparent; color: var(--ink); }
 .tabs button.on { color: #fff; box-shadow: inset 0 -2px 0 var(--accent); }
+.tabs.rail button { width: 100%; padding: 0; }
 .tabs.rail button.on { box-shadow: inset 2px 0 0 var(--accent); }
-.tabs .tab-collapse { color: var(--soft); }
+.tabs .tab-collapse {
+  position: sticky; right: 0; margin-left: auto; min-width: 36px; padding: 0 10px;
+  color: var(--soft); background: var(--panel); border-left: 1px solid var(--line);
+}
 .tabs .tab-collapse:hover:not(:disabled) { color: var(--ink); background: var(--bg-2); }
-.tabs:not(.rail) button { font-size: 12px; gap: 4px; padding: 0 4px; }
+.tabs.rail .tab-collapse {
+  position: static; margin-left: 0; border-left: 0; border-bottom: 1px solid var(--line);
+}
 .panel { display: flex; flex-direction: column; }
 .group { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-bottom: 1px solid var(--line); }
 .group > p { font-size: 12px; line-height: 1.45; margin-top: -4px; }

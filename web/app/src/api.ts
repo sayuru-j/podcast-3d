@@ -1,4 +1,4 @@
-import type { Aspect, CaptionCue, Host, HostNames, Job, Look, Performance, Preset, Titles } from "./types";
+import type { Aspect, Background, CaptionCue, Host, HostNames, Job, Look, Performance, Preset, Titles } from "./types";
 import { hostNamesOf } from "./types";
 import { shortCamName } from "./shots";
 
@@ -114,6 +114,25 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seconds }),
     }).then((r) => read<Job>(r)),
+  setBackground: (id: string, bg: Partial<Background>) =>
+    fetch("/api/jobs/" + id + "/background", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bg),
+    }).then((r) => read<Job>(r)),
+  applyBackground: (id: string, bg: Partial<Background>, seconds: number, aspect?: Aspect) =>
+    fetch("/api/jobs/" + id + "/background", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...bg, apply: true, seconds, samples: 16, aspect }),
+    }).then((r) => read<Job>(r)),
+  uploadBackground: (id: string, file: File) => {
+    const body = new FormData();
+    body.append("file", file, file.name);
+    return fetch("/api/jobs/" + id + "/background", { method: "POST", body }).then((r) => read<Job>(r));
+  },
+  clearBackgroundFbx: (id: string) =>
+    fetch("/api/jobs/" + id + "/background", { method: "DELETE" }).then((r) => read<Job>(r)),
 };
 
 export function clock(t: number) {

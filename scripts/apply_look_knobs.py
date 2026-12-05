@@ -56,16 +56,20 @@ if COVE is not None:
         print("LOOK missing CovePaper")
     world = scene.world
     if world is not None and world.use_nodes:
-        bg = next((n for n in world.node_tree.nodes if n.type == 'BACKGROUND'), None)
-        if bg is not None:
-            # keep the world's brightness: remember its original level once, then re-tint it
-            if "knob_bg_lum" not in world:
-                c0 = bg.inputs["Color"].default_value
-                world["knob_bg_lum"] = 0.2126 * c0[0] + 0.7152 * c0[1] + 0.0722 * c0[2]
-            lum = float(world["knob_bg_lum"])
-            wl = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
-            bg.inputs["Color"].default_value = (*(c / wl * lum for c in col), 1.0)
-            print(f"LOOK World cove={k:.2f}")
+        # Dream presets drive Background.Color from a ramp; leave that link alone.
+        if any(n.name.startswith("CaplantheBG_") for n in world.node_tree.nodes):
+            print(f"LOOK World cove={k:.2f} (dream gradient kept)")
+        else:
+            bg = next((n for n in world.node_tree.nodes if n.type == 'BACKGROUND'), None)
+            if bg is not None:
+                # keep the world's brightness: remember its original level once, then re-tint it
+                if "knob_bg_lum" not in world:
+                    c0 = bg.inputs["Color"].default_value
+                    world["knob_bg_lum"] = 0.2126 * c0[0] + 0.7152 * c0[1] + 0.0722 * c0[2]
+                lum = float(world["knob_bg_lum"])
+                wl = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
+                bg.inputs["Color"].default_value = (*(c / wl * lum for c in col), 1.0)
+                print(f"LOOK World cove={k:.2f}")
 
 # ------------------------------------------------------------ props
 PROPS = arg("--props", None, int)

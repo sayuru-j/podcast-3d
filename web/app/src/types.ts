@@ -65,6 +65,59 @@ export type Job = {
   format_res?: string;
   eta_seconds?: number | null;
   last_outputs?: Partial<Record<"still" | "preview" | "export", OutputInfo>>;
+  background?: Background;
+  background_rev?: number;
+  background_presets?: BackgroundPresetInfo[];
+};
+
+export type Background = {
+  preset: string;
+  hide_studio: boolean;
+  uniform_scale: boolean;
+  scale: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  x: number;
+  y: number;
+  z: number;
+  fbx_name: string;
+};
+
+export type BackgroundPresetInfo = {
+  id: string;
+  name: string;
+  kind: "light" | "dark" | "dream_light" | "dream_dark" | string;
+};
+
+export const FALLBACK_BG_PRESETS: BackgroundPresetInfo[] = [
+  { id: "studio", name: "Studio Dark", kind: "dark" },
+  { id: "dark_void", name: "Dark Void", kind: "dark" },
+  { id: "charcoal", name: "Charcoal", kind: "dark" },
+  { id: "cool_night", name: "Cool Night", kind: "dark" },
+  { id: "teal_stage", name: "Teal Stage", kind: "dark" },
+  { id: "soft_light", name: "Soft Light", kind: "light" },
+  { id: "warm_day", name: "Warm Day", kind: "light" },
+  { id: "dream_dusk", name: "Dream Dusk", kind: "dream_dark" },
+  { id: "dream_ember", name: "Dream Ember", kind: "dream_dark" },
+  { id: "dream_aurora", name: "Dream Aurora", kind: "dream_dark" },
+  { id: "dream_mist", name: "Dream Mist", kind: "dream_light" },
+  { id: "dream_dawn", name: "Dream Dawn", kind: "dream_light" },
+  { id: "dream_haze", name: "Dream Haze", kind: "dream_light" },
+];
+
+export const DEFAULT_BACKGROUND: Background = {
+  preset: "studio",
+  hide_studio: false,
+  uniform_scale: true,
+  scale: 1,
+  sx: 1,
+  sy: 1,
+  sz: 1,
+  x: 0,
+  y: 0,
+  z: 0,
+  fbx_name: "",
 };
 
 export type Aspect = "16x9" | "1x1" | "9x16";

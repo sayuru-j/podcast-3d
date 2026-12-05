@@ -29,6 +29,30 @@ PRESETS_PATH = os.path.join(JOBS, "presets.json")
 DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1}
 # Performance knobs (0..1) forwarded to render_chunk.py / run_episode.py.
 DEFAULT_PERFORMANCE = {"jaw": 0.55, "gesture": 1.0, "look_partner": 0.5, "blink": 1.0}
+# Per-project backdrop: built-in cove moods + optional custom FBX with transform.
+DEFAULT_BACKGROUND = {
+    "preset": "studio", "hide_studio": False, "uniform_scale": True,
+    "scale": 1.0, "sx": 1.0, "sy": 1.0, "sz": 1.0, "x": 0.0, "y": 0.0, "z": 0.0,
+    "fbx_name": "",
+}
+BUILTIN_BACKGROUNDS = [
+    {"id": "studio", "name": "Studio Dark", "kind": "dark"},
+    {"id": "dark_void", "name": "Dark Void", "kind": "dark"},
+    {"id": "charcoal", "name": "Charcoal", "kind": "dark"},
+    {"id": "cool_night", "name": "Cool Night", "kind": "dark"},
+    {"id": "teal_stage", "name": "Teal Stage", "kind": "dark"},
+    {"id": "soft_light", "name": "Soft Light", "kind": "light"},
+    {"id": "warm_day", "name": "Warm Day", "kind": "light"},
+    # Wall-free soft world gradients.
+    {"id": "dream_dusk", "name": "Dream Dusk", "kind": "dream_dark"},
+    {"id": "dream_ember", "name": "Dream Ember", "kind": "dream_dark"},
+    {"id": "dream_aurora", "name": "Dream Aurora", "kind": "dream_dark"},
+    {"id": "dream_mist", "name": "Dream Mist", "kind": "dream_light"},
+    {"id": "dream_dawn", "name": "Dream Dawn", "kind": "dream_light"},
+    {"id": "dream_haze", "name": "Dream Haze", "kind": "dream_light"},
+]
+BG_PRESET_IDS = {row["id"] for row in BUILTIN_BACKGROUNDS}
+MAX_BG_BYTES = 400 * 1024 * 1024
 # Looks that ship with the desk. They list ahead of the saved ones and cannot be removed or overwritten.
 BUILTIN_PRESETS = [
     {"id": "d0000001", "name": "Studio Default", "key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0, "props": 1},
@@ -206,6 +230,91 @@ def _set_performance(job, body):
 def _perf_chunk_args(job):
     perf = _performance(job)
     return [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
+
+
+def _bg_dir(job):
+    path = os.path.join(JOBS, job["id"], "background")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _bg_fbx_path(job):
+    name = (_background(job).get("fbx_name") or "").strip()
+    if not name:
+        return ""
+    path = os.path.join(_bg_dir(job), name)
+    return path if os.path.isfile(path) else ""
+
+
+def _clamp_background(body):
+    body = body if isinstance(body, dict) else {}
+    out = dict(DEFAULT_BACKGROUND)
+    preset = str(body.get("preset") or out["preset"]).strip().lower()
+    out["preset"] = preset if preset in BG_PRESET_IDS else "studio"
+    out["hide_studio"] = bool(body.get("hide_studio", out["hide_studio"]))
+    out["uniform_scale"] = bool(body.get("uniform_scale", out["uniform_scale"]))
+    def num(key, lo, hi, default):
+        try:
+            value = float(body.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        if not math.isfinite(value):
+            value = default
+        return float(max(lo, min(hi, value)))
+    out["scale"] = num("scale", 0.05, 40.0, out["scale"])
+    out["sx"] = num("sx", 0.05, 40.0, out["sx"])
+    out["sy"] = num("sy", 0.05, 40.0, out["sy"])
+    out["sz"] = num("sz", 0.05, 40.0, out["sz"])
+    out["x"] = num("x", -40.0, 40.0, out["x"])
+    out["y"] = num("y", -40.0, 40.0, out["y"])
+    out["z"] = num("z", -20.0, 20.0, out["z"])
+    if out["uniform_scale"]:
+        out["sx"] = out["sy"] = out["sz"] = out["scale"]
+    name = str(body.get("fbx_name") or out["fbx_name"] or "").strip()
+    out["fbx_name"] = os.path.basename(name)[:80] if name else ""
+    return out
+
+
+def _background(job):
+    raw = job.get("background") if isinstance(job.get("background"), dict) else {}
+    bg = _clamp_background({**DEFAULT_BACKGROUND, **raw})
+    # Drop a stale filename if the file is gone.
+    if bg["fbx_name"] and not os.path.isfile(os.path.join(_bg_dir(job), bg["fbx_name"])):
+        bg["fbx_name"] = ""
+    return bg
+
+
+def _set_background(job, body):
+    if not isinstance(body, dict):
+        raise ValueError("send the background as JSON")
+    current = _background(job)
+    merged = {**current, **{k: body[k] for k in body if k in DEFAULT_BACKGROUND or k in ("preset", "hide_studio", "uniform_scale", "fbx_name")}}
+    if "fbx_name" not in body:
+        merged["fbx_name"] = current["fbx_name"]
+    job["background"] = _clamp_background(merged)
+    job["background_rev"] = time.time()
+    _save(job)
+    return _public(job)
+
+
+def _background_args(job, blend):
+    bg = _background(job)
+    args = [blend, "--python", os.path.join("scripts", "apply_background.py"), "--",
+            "--preset", bg["preset"],
+            "--hide-studio", "1" if bg["hide_studio"] and bg["fbx_name"] else "0",
+            "--uniform", "1" if bg["uniform_scale"] else "0",
+            "--scale", str(bg["scale"]),
+            "--sx", str(bg["sx"]), "--sy", str(bg["sy"]), "--sz", str(bg["sz"]),
+            "--x", str(bg["x"]), "--y", str(bg["y"]), "--z", str(bg["z"])]
+    fbx = _bg_fbx_path(job)
+    if fbx:
+        args.extend(["--fbx", fbx])
+    return args
+
+
+def _apply_background_to_blend(job, blend):
+    job["log"] = (job.get("log") or []) + ["updating the background"]
+    _run_blender(job, _background_args(job, blend), "setting the background", max(int(job.get("progress_pct") or 0), 28))
 
 
 def _aspect_of(res):
@@ -444,13 +553,16 @@ def _public(job):
     eta = job.get("eta_seconds")
     out["eta_seconds"] = int(eta) if busy and isinstance(eta, (int, float)) and eta >= 0 else None
     out["last_outputs"] = _last_outputs(job)
+    out["background"] = _background(job)
+    out["background_rev"] = float(job.get("background_rev") or 0)
+    out["background_presets"] = BUILTIN_BACKGROUNDS
     return out
 
 
 def _older_than_shots(job, kind):
     """True when a rendered movie was made before the last hand edit of the shots, the last character change,
-    or the last change to the titles, captions or performance knobs."""
-    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev"))
+    or the last change to the titles, captions, performance knobs or background."""
+    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev", "background_rev"))
     path = os.path.join(RENDERS, f"{job['id']}-{kind}.mp4")
     return bool(rev) and os.path.isfile(path) and os.path.getmtime(path) < rev
 
@@ -867,6 +979,7 @@ def _ensure_cast(job, look=None):
         _run_blender(job, _look_knob_args(blend, look), "setting the lights", 36)
         with open(_cast_look_path(job), "w", encoding="utf-8") as fh:
             json.dump(look, fh)
+        _apply_background_to_blend(job, blend)
     if os.path.isfile(blend + "1"):
         os.remove(blend + "1")          # Blender's save backup doubles the disk use
     return blend
@@ -1285,6 +1398,7 @@ def _apply_look_to_blend(job, blend, look, force_layer=False):
         _run_blender(job, _look_knob_args(blend, look), "setting the lights", 34)
         if _look_lights_missing(job):
             raise RuntimeError("the studio look lights could not be set")
+    _apply_background_to_blend(job, blend)
 
 
 def _apply_look(job, look):
@@ -1637,6 +1751,53 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, _public(job))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "performance":
             return self._job_json(parts[2], _set_performance, "the performance knobs")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "background":
+            job = self._job(parts[2])
+            if not job:
+                self._discard_body()
+                return self._json(404, {"error": "no such job"})
+            ctype = self.headers.get("Content-Type") or ""
+            if ctype.startswith("multipart/form-data"):
+                return self._background_upload(job)
+            if not ctype.startswith("application/json"):
+                self._discard_body()
+                return self._json(400, {"error": "send the background as JSON or an FBX upload"})
+            try:
+                body = self._read_json()
+            except json.JSONDecodeError:
+                return self._json(400, {"error": "the background was not valid JSON"})
+            try:
+                _set_background(job, body)
+            except ValueError as ex:
+                return self._json(400, {"error": str(ex)})
+            # Apply and render the playhead when the client asks (same idea as Look).
+            if body.get("apply") or body.get("seconds") is not None:
+                if job.get("phase") != "analyzed":
+                    return self._json(409, {"error": "wait until the current step finishes"})
+                if not BLENDER:
+                    return self._json(500, {"error": "Blender 4.2 was not found. Set the BLENDER environment variable."})
+                with _lock:
+                    if _render is not None:
+                        return self._json(409, {"error": "a render is already running"})
+                    _render = True
+                    _render_job_id = job["id"]
+                    _cancelled.discard(job["id"])
+                try:
+                    samples = min(64, max(4, int(body.get("samples") or 16)))
+                    seconds = float(body.get("seconds") or 0)
+                    res = _still_res(job, body)
+                except (TypeError, ValueError) as ex:
+                    _release_render()
+                    return self._json(400, {"error": str(ex)})
+                job["phase"] = "stilling"
+                job["progress"] = "queued"
+                job["progress_pct"] = 4
+                job["error"] = ""
+                _save(job)
+                current_look = _cast_look(job) or _load_look()
+                threading.Thread(target=_look_then_still, args=(job, current_look, seconds, samples, res), daemon=True).start()
+                return self._json(202, _public(job))
+            return self._json(200, _public(job))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "titles":
             return self._job_json(parts[2], _set_titles, "the titles")
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "captions":
@@ -1749,6 +1910,45 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(202, _public(job))
         self._json(404, {"error": "not found"})
 
+    def _background_upload(self, job):
+        """POST /api/jobs/<id>/background as multipart: one .fbx backdrop file."""
+        ctype = self.headers.get("Content-Type") or ""
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = 0
+        if size > MAX_BG_BYTES:
+            self.close_connection = True
+            return self._json(413, {"error": "that upload is larger than 400 MB"})
+        form = cgi.FieldStorage(fp=self.rfile, headers=self.headers, environ={
+            "REQUEST_METHOD": "POST", "CONTENT_TYPE": ctype, "CONTENT_LENGTH": str(size)})
+        items = [f for f in (form.list or []) if getattr(f, "filename", None) and getattr(f, "file", None)]
+        fbx = [f for f in items if f.filename.lower().endswith(".fbx")]
+        if len(fbx) != 1:
+            return self._json(400, {"error": "choose one .fbx file for the background"})
+        folder = _bg_dir(job)
+        for name in os.listdir(folder):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+        display = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(fbx[0].filename))[:80]
+        if not display.lower().endswith(".fbx"):
+            display += ".fbx"
+        dest = os.path.join(folder, display)
+        try:
+            with open(dest, "wb") as fh:
+                shutil.copyfileobj(fbx[0].file, fh)
+        except OSError as ex:
+            return self._json(500, {"error": f"could not store the background: {ex}"})
+        bg = _background(job)
+        bg["fbx_name"] = display
+        bg["hide_studio"] = True
+        job["background"] = _clamp_background(bg)
+        job["background_rev"] = time.time()
+        _save(job)
+        return self._json(200, _public(job))
+
     def do_DELETE(self):
         global _render
         path = self.path.split("?", 1)[0]
@@ -1773,6 +1973,23 @@ class Handler(BaseHTTPRequestHandler):
                     _reset_shots(job)
                 except (OSError, ValueError, KeyError) as ex:
                     return self._json(500, {"error": str(ex)})
+            return self._json(200, _public(job))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "background":
+            job = self._job(parts[2])
+            if not job:
+                return self._json(404, {"error": "no such job"})
+            folder = _bg_dir(job)
+            for name in os.listdir(folder):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+            bg = _background(job)
+            bg["fbx_name"] = ""
+            bg["hide_studio"] = False
+            job["background"] = _clamp_background(bg)
+            job["background_rev"] = time.time()
+            _save(job)
             return self._json(200, _public(job))
         if len(parts) == 5 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "cast":
             job = self._job(parts[2])

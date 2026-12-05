@@ -10,7 +10,7 @@ import { ShotGuide, type ShotPatch } from "./ShotGuide";
 import { cutStyles, describeCam, paletteFor, seatClass } from "./shots";
 import { Timeline } from "./Timeline";
 import { Characters } from "./Characters";
-import { busyPhase, DEFAULT_PERFORMANCE, hostNamesOf, type Aspect, type CaptionCue, type Host, type HostNames, type Job, type Look, type Performance, type Preset } from "./types";
+import { busyPhase, DEFAULT_BACKGROUND, DEFAULT_PERFORMANCE, FALLBACK_BG_PRESETS, hostNamesOf, type Aspect, type Background, type BackgroundPresetInfo, type CaptionCue, type Host, type HostNames, type Job, type Look, type Performance, type Preset } from "./types";
 
 const DOCK_MIN = 190;
 const DOCK_DEFAULT = 236;
@@ -63,8 +63,16 @@ export function App() {
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
   const [reading, setReading] = useState(false);
-  const [panel, setPanel] = useState<"look" | "perform" | "output" | "shots">("look");
+  const [panel, setPanel] = useState<"look" | "perform" | "background" | "output" | "shots">("look");
   const [inspectorOpen, setInspectorOpen] = useState(() => localStorage.getItem("podcast3d.inspector") !== "0");
+  const [bg, setBg] = useState<Background>(DEFAULT_BACKGROUND);
+  const [bgPresets, setBgPresets] = useState<BackgroundPresetInfo[]>([]);
+  const bgList = (() => {
+    const byId = new Map(FALLBACK_BG_PRESETS.map((row) => [row.id, row]));
+    for (const row of bgPresets) byId.set(row.id, row);
+    return [...byId.values()];
+  })();
+  const bgFileRef = useRef<HTMLInputElement | null>(null);
   function toggleInspector(open?: boolean) {
     setInspectorOpen((cur) => {
       const next = open === undefined ? !cur : open;
@@ -72,7 +80,7 @@ export function App() {
       return next;
     });
   }
-  function openInspectorTab(id: "look" | "perform" | "output" | "shots") {
+  function openInspectorTab(id: "look" | "perform" | "background" | "output" | "shots") {
     setPanel(id);
     if (!inspectorOpen) toggleInspector(true);
   }
@@ -177,6 +185,8 @@ export function App() {
     setIntroText(next.titles?.intro ?? "");
     setOutroText(next.titles?.outro ?? "");
     setCaptionPaste(captionsToPaste(next.captions));
+    setBg({ ...DEFAULT_BACKGROUND, ...(next.background || {}) });
+    if (next.background_presets?.length) setBgPresets(next.background_presets);
     setErr(next.error || "");
     setNote(next.jotha_name + "  +  " + next.hez_name);
     setTime(0);
@@ -336,7 +346,33 @@ export function App() {
       performance: next.performance, titles: next.titles, captions: next.captions, titles_rev: next.titles_rev,
       performance_rev: next.performance_rev, preview_stale: next.preview_stale, export_stale: next.export_stale,
       last_outputs: next.last_outputs, aspect: next.aspect, format_res: next.format_res,
+      background: next.background, background_rev: next.background_rev, background_presets: next.background_presets,
     } : cur);
+    if (next.background) setBg({ ...DEFAULT_BACKGROUND, ...next.background });
+    if (next.background_presets?.length) setBgPresets(next.background_presets);
+  }
+
+  function editBg(patch: Partial<Background>) {
+    setBg((cur) => {
+      const next = { ...cur, ...patch };
+      if (next.uniform_scale && ("scale" in patch || patch.uniform_scale)) {
+        next.sx = next.sy = next.sz = next.scale;
+      }
+      return next;
+    });
+  }
+
+  async function saveBg(patch?: Partial<Background>) {
+    if (!job) return;
+    const next = { ...bg, ...patch };
+    if (next.uniform_scale) next.sx = next.sy = next.sz = next.scale;
+    setBg(next);
+    setErr("");
+    try {
+      absorb(await api.setBackground(job.id, next));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not save the background");
+    }
   }
 
   function editPerf(patch: Partial<Performance>) {
@@ -794,6 +830,7 @@ export function App() {
             <div className="tabs">
               <button type="button" className={panel === "look" ? "on" : ""} onClick={() => setPanel("look")}><Icon name="sun" size={14} /> Look</button>
               <button type="button" className={panel === "perform" ? "on" : ""} onClick={() => setPanel("perform")}><Icon name="sliders" size={14} /> Perform</button>
+              <button type="button" className={panel === "background" ? "on" : ""} onClick={() => setPanel("background")}><Icon name="image" size={14} /> BG</button>
               <button type="button" className={panel === "output" ? "on" : ""} onClick={() => setPanel("output")}><Icon name="export" size={14} /> Output</button>
               <button type="button" className={panel === "shots" ? "on" : ""} onClick={() => setPanel("shots")}><Icon name="grid" size={14} /> Shots</button>
               <button type="button" className="tab-collapse" aria-label="Collapse the inspector" title="Collapse" onClick={() => toggleInspector(false)}>
@@ -807,6 +844,7 @@ export function App() {
               </button>
               <button type="button" className={panel === "look" ? "on" : ""} aria-label="Look" title="Look" onClick={() => openInspectorTab("look")}><Icon name="sun" size={14} /></button>
               <button type="button" className={panel === "perform" ? "on" : ""} aria-label="Perform" title="Perform" onClick={() => openInspectorTab("perform")}><Icon name="sliders" size={14} /></button>
+              <button type="button" className={panel === "background" ? "on" : ""} aria-label="Background" title="Background" onClick={() => openInspectorTab("background")}><Icon name="image" size={14} /></button>
               <button type="button" className={panel === "output" ? "on" : ""} aria-label="Output" title="Output" onClick={() => openInspectorTab("output")}><Icon name="export" size={14} /></button>
               <button type="button" className={panel === "shots" ? "on" : ""} aria-label="Shots" title="Shots" onClick={() => openInspectorTab("shots")}><Icon name="grid" size={14} /></button>
             </div>
@@ -875,6 +913,106 @@ export function App() {
                 </button>
                 <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.still(job.id, time, aspect), "Rendering this frame…")}>
                   <Icon name="camera" size={14} /> Render frame
+                </button>
+              </section>
+            </div>
+          )}
+          {inspectorOpen && panel === "background" && (
+            <div className="panel">
+              <section className="group">
+                <h2>Background</h2>
+                <p>Cove moods and wall-free dream gradients. Apply them to render the playhead.</p>
+                <h3 className="preset-sub">Dark</h3>
+                <ul className="preset-list" aria-label="Dark backgrounds">
+                  {bgList.filter((row) => row.kind === "dark").map((row) => (
+                    <li key={row.id} className="chip builtin">
+                      <button type="button" className={bg.preset === row.id ? "on" : ""} disabled={!job || busy} onClick={() => void saveBg({ preset: row.id })}>{row.name}</button>
+                    </li>
+                  ))}
+                </ul>
+                <h3 className="preset-sub">Light</h3>
+                <ul className="preset-list" aria-label="Light backgrounds">
+                  {bgList.filter((row) => row.kind === "light").map((row) => (
+                    <li key={row.id} className="chip builtin">
+                      <button type="button" className={bg.preset === row.id ? "on" : ""} disabled={!job || busy} onClick={() => void saveBg({ preset: row.id })}>{row.name}</button>
+                    </li>
+                  ))}
+                </ul>
+                <h3 className="preset-sub">Dreamy dark</h3>
+                <p className="hint">No walls — soft world gradient only.</p>
+                <ul className="preset-list" aria-label="Dreamy dark backgrounds">
+                  {bgList.filter((row) => row.kind === "dream_dark").map((row) => (
+                    <li key={row.id} className="chip builtin">
+                      <button type="button" className={bg.preset === row.id ? "on" : ""} disabled={!job || busy} onClick={() => void saveBg({ preset: row.id })}>{row.name}</button>
+                    </li>
+                  ))}
+                </ul>
+                <h3 className="preset-sub">Dreamy light</h3>
+                <p className="hint">No walls — soft world gradient only.</p>
+                <ul className="preset-list" aria-label="Dreamy light backgrounds">
+                  {bgList.filter((row) => row.kind === "dream_light").map((row) => (
+                    <li key={row.id} className="chip builtin">
+                      <button type="button" className={bg.preset === row.id ? "on" : ""} disabled={!job || busy} onClick={() => void saveBg({ preset: row.id })}>{row.name}</button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+              <section className="group">
+                <h2>Custom FBX</h2>
+                <p>Drop in a backdrop mesh. Hide the studio walls when you want only that set.</p>
+                <input ref={bgFileRef} type="file" accept=".fbx" hidden onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file || !job) return;
+                  run(() => api.uploadBackground(job.id, file), "Uploading the background…");
+                }} />
+                <button type="button" className="with-icon wide" disabled={!job || busy} onClick={() => bgFileRef.current?.click()}>
+                  <Icon name="upload" size={14} /> {bg.fbx_name ? "Replace FBX" : "Upload FBX"}
+                </button>
+                {!!bg.fbx_name && (
+                  <>
+                    <small className="hint">{bg.fbx_name}</small>
+                    <label className="check">
+                      <input type="checkbox" checked={bg.hide_studio} disabled={busy} onChange={(e) => void saveBg({ hide_studio: e.target.checked })} />
+                      Hide studio cove and slats
+                    </label>
+                    <button type="button" className="with-icon wide" disabled={busy} onClick={() => job && run(() => api.clearBackgroundFbx(job.id), "Removing the custom background…")}>
+                      <Icon name="trash" size={14} /> Remove FBX
+                    </button>
+                  </>
+                )}
+              </section>
+              <section className="group">
+                <h2>Transform</h2>
+                <p>Scale and place a custom backdrop. Built-in presets ignore these until an FBX is loaded.</p>
+                <label className="check">
+                  <input type="checkbox" checked={bg.uniform_scale} onChange={(e) => editBg({ uniform_scale: e.target.checked, ...(e.target.checked ? { sx: bg.scale, sy: bg.scale, sz: bg.scale } : {}) })} />
+                  Uniform scale
+                </label>
+                <div className="sliders">
+                  {bg.uniform_scale ? (
+                    <Slider label="Scale" hint="Uniform" min={0.05} max={10} step={0.05} value={bg.scale} onChange={(scale) => editBg({ scale, sx: scale, sy: scale, sz: scale })} />
+                  ) : (
+                    <>
+                      <Slider label="Scale X" hint="Width" min={0.05} max={10} step={0.05} value={bg.sx} onChange={(sx) => editBg({ sx })} />
+                      <Slider label="Scale Y" hint="Depth" min={0.05} max={10} step={0.05} value={bg.sy} onChange={(sy) => editBg({ sy })} />
+                      <Slider label="Scale Z" hint="Height" min={0.05} max={10} step={0.05} value={bg.sz} onChange={(sz) => editBg({ sz })} />
+                    </>
+                  )}
+                  <Slider label="X" hint="Left / right" min={-20} max={20} step={0.05} value={bg.x} onChange={(x) => editBg({ x })} />
+                  <Slider label="Y" hint="Forward / back" min={-20} max={20} step={0.05} value={bg.y} onChange={(y) => editBg({ y })} />
+                  <Slider label="Z" hint="Up / down" min={-10} max={10} step={0.05} value={bg.z} onChange={(z) => editBg({ z })} />
+                </div>
+                <button type="button" className="with-icon wide" disabled={!job || busy} onClick={() => void saveBg()}>
+                  Save transform
+                </button>
+                <button
+                  type="button"
+                  className="primary with-icon wide"
+                  disabled={!job || busy}
+                  onClick={() => job && run(() => api.applyBackground(job.id, bg, time, aspect), "Updating the background, then rendering this frame…")}
+                >
+                  <Icon name="camera" size={14} /> Apply and render
                 </button>
               </section>
             </div>
