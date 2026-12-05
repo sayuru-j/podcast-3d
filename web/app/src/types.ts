@@ -157,6 +157,7 @@ export type Look = {
   exposure: number;
   cove: number;    // 0 warm brown .. 1 cool gray-blue
   props: number;   // 1 shows the desk props, 0 clears the desk
+  cel: number;     // 1 Spider-Verse cel shading, 0 realistic (default)
 };
 
 export type Preset = Look & {

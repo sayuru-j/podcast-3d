@@ -26,7 +26,7 @@ DIST = os.path.join(WEB, "app", "dist")
 JOBS = os.path.join(ROOT, "work", "ui")
 LOOK_PATH = os.path.join(JOBS, "look.json")
 PRESETS_PATH = os.path.join(JOBS, "presets.json")
-DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1}
+DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1, "cel": 0}
 # Performance knobs (0..1) forwarded to render_chunk.py / run_episode.py.
 DEFAULT_PERFORMANCE = {"jaw": 0.55, "gesture": 1.0, "look_partner": 0.5, "blink": 1.0}
 # Per-project backdrop: built-in cove moods + optional custom FBX with transform.
@@ -229,7 +229,10 @@ def _set_performance(job, body):
 
 def _perf_chunk_args(job):
     perf = _performance(job)
-    return [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
+    look = _cast_look(job) or _load_look()
+    args = [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
+    args.extend(["--cel", str(_cel_flag(look.get("cel", 0)))])
+    return args
 
 
 def _bg_dir(job):
@@ -1242,6 +1245,7 @@ def _load_look():
     except (TypeError, ValueError):
         look["cove"] = DEFAULT_LOOK["cove"]
     look["props"] = _props_flag(look["props"])
+    look["cel"] = _cel_flag(look.get("cel", DEFAULT_LOOK["cel"]))
     return look
 
 
@@ -1249,6 +1253,13 @@ def _props_flag(value):
     """1 shows the desk props, 0 clears the desk."""
     if isinstance(value, str):
         return 0 if value.strip().lower() in ("0", "false", "no", "off", "") else 1
+    return 1 if value else 0
+
+
+def _cel_flag(value):
+    """1 enables Spider-Verse cel shading; 0 leaves the realistic look."""
+    if isinstance(value, str):
+        return 1 if value.strip().lower() in ("1", "true", "yes", "on") else 0
     return 1 if value else 0
 
 
@@ -1269,6 +1280,7 @@ def _clamp_look(body):
         "exposure": num("exposure", -1.5, 1.5),
         "cove": num("cove", 0, 1),
         "props": _props_flag(body.get("props", DEFAULT_LOOK["props"])),
+        "cel": _cel_flag(body.get("cel", DEFAULT_LOOK["cel"])),
     }
 
 
@@ -1375,7 +1387,8 @@ def _look_knob_args(blend, look):
     return [blend, "--python", os.path.join("scripts", "apply_look_knobs.py"), "--",
             "--key", str(look["key"]), "--graze", str(look["graze"]), "--sides", str(look["sides"]),
             "--amber", str(look["amber"]), "--exposure", str(look["exposure"]),
-            "--cove", str(look.get("cove", 0.0)), "--props", str(_props_flag(look.get("props", 1)))]
+            "--cove", str(look.get("cove", 0.0)), "--props", str(_props_flag(look.get("props", 1))),
+            "--cel", str(_cel_flag(look.get("cel", 0)))]
 
 
 def _look_lights_missing(job):

@@ -14,7 +14,7 @@ import { busyPhase, DEFAULT_BACKGROUND, DEFAULT_PERFORMANCE, FALLBACK_BG_PRESETS
 
 const DOCK_MIN = 190;
 const DOCK_DEFAULT = 236;
-const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0, cove: 0, props: 1 };
+const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0, cove: 0, props: 1, cel: 0 };
 
 const FORMATS: { id: Aspect; label: string; sizes: string[] }[] = [
   { id: "16x9", label: "16:9", sizes: ["960x540", "1280x720", "1920x1080"] },
@@ -558,7 +558,7 @@ export function App() {
   }
 
   function loadPreset(row: Preset) {
-    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure, cove: row.cove ?? 0, props: row.props ?? 1 });
+    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure, cove: row.cove ?? 0, props: row.props ?? 1, cel: row.cel ?? look.cel ?? 0 });
     setPresetName(row.name);
     setActivePreset(row.id);
     setErr("");
@@ -865,6 +865,10 @@ export function App() {
                 <label className="check">
                   <input type="checkbox" checked={look.props === 0} onChange={(e) => editLook({ props: e.target.checked ? 0 : 1 })} />
                   Clear desk (hide the mug, notebook and headphones)
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={(look.cel ?? 0) === 1} onChange={(e) => editLook({ cel: e.target.checked ? 1 : 0 })} />
+                  Spider-Verse cel shading (posterize + ink lines)
                 </label>
                 <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.lookStill(job.id, look, time, aspect), "Updating the lights, then rendering this frame…")}>
                   <Icon name="camera" size={14} /> Apply and render

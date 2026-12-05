@@ -1,15 +1,16 @@
-"""Set the studio light energies, exposure, cove tint and desk props on the current blend. Does not move meshes.
+"""Set the studio light energies, exposure, cove tint, desk props and optional cel look on the current blend.
 
     blender -b scene/caplanthe.blend -P scripts/apply_look_knobs.py -- --key 420 --graze 2400 --sides 700 --amber 700 --exposure 0 \
-            [--cove 0..1] [--props 0|1]
+            [--cove 0..1] [--props 0|1] [--cel 0|1]
 
 --cove   0 = warm brown, 1 = cool gray-blue. Tints the 'CovePaper' material base colour and the world background
          (only when given; each is skipped if absent).
 --props  0 hides the desk clutter (mug, books/LP_Books, notebooks, headphones, plant, and the procedural
          StackBook/Notebook stand-ins); 1 shows it again. Chairs, mics, hosts, cameras, lights, Cove, Slats
          and Table are never touched.
+--cel    1 enables Spider-Verse–style cel shading in the compositor; 0 turns it off (default).
 """
-import bpy, sys, re
+import bpy, sys, re, os
 
 def arg(flag, default, cast=float):
     if flag not in sys.argv:
@@ -92,5 +93,15 @@ if PROPS is not None:
             o.hide_render = hide; o.hide_viewport = hide
             changed.append(o.name)
     print(f"LOOK props {'shown' if PROPS else 'hidden'}: {len(changed)} objects")
+
+# ------------------------------------------------------------ spider-verse cel
+CEL = arg("--cel", None, int)
+if CEL is not None:
+    scripts_dir = os.path.dirname(os.path.abspath(__file__))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from apply_cel import apply_cel
+    apply_cel(int(CEL) == 1)
+
 bpy.ops.wm.save_mainfile()
 print("LOOK saved")

@@ -25,6 +25,7 @@ ap.add_argument("--titles", default="", help="ASS subtitle file (see make_titles
 ap.add_argument("--aspect", default="16x9", choices=["16x9", "1x1", "9x16"], help="frame shape; sets the default --res and the camera fit in render_chunk")
 for k in ("jaw", "gesture", "look-partner", "blink"):     # performance knobs, forwarded to render_chunk.py when given
     ap.add_argument("--" + k, default=None)
+ap.add_argument("--cel", default=None, help="1 enables Spider-Verse cel shading in render_chunk; 0 turns it off")
 a = ap.parse_args()
 if a.res is None: a.res = {"16x9": "1920x1080", "1x1": "1080x1080", "9x16": "1080x1920"}[a.aspect]
 os.chdir(ROOT)
@@ -63,6 +64,8 @@ else:
         n = int(z["n"])
 knobs = [x for k in ("jaw", "gesture", "look-partner", "blink") if getattr(a, k.replace("-", "_")) is not None
          for x in ("--" + k, str(getattr(a, k.replace("-", "_"))))]
+if a.cel is not None:
+    knobs.extend(["--cel", str(a.cel)])
 chunks = []; procs = []
 for s in range(0, n, a.chunk):
     e = min(n, s + a.chunk); c = os.path.abspath(os.path.join(work, "chunks", f"c{s:06d}.mp4")); chunks.append(c)
