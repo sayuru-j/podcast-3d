@@ -69,12 +69,6 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seconds, samples: 16, aspect }),
     }).then((r) => read<Job>(r)),
-  saveLook: (id: string, look: Look) =>
-    fetch("/api/jobs/" + id + "/look-save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(look),
-    }).then((r) => read<Job>(r)),
   lookStill: (id: string, look: Look, seconds: number, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/look", {
       method: "POST",

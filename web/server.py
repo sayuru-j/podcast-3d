@@ -233,10 +233,10 @@ RATE_MODES = ("full", "twos", "half")
 DEFAULT_RENDER_OPTS = {"fast": 1, "lean": 1, "rate": "full"}
 
 
-def _render_opts(job):
-    """Output-tab speed options. fast: Eevee at 8-16 samples, no raytracing, hard shadows. lean: no motion blur, small
-    shadow maps, 1080p cap. rate: full = 24 fps, twos = characters held for 2 frames, half = 12 fps."""
-    raw = job.get("render_opts") if isinstance(job.get("render_opts"), dict) else {}
+def _clamp_render_opts(raw):
+    """Output-tab speed options from a dict. fast: Eevee at 8-16 samples, no raytracing, hard shadows. lean: no motion
+    blur, small shadow maps, 1080p cap. rate: full = 24 fps, twos = characters held for 2 frames, half = 12 fps."""
+    raw = raw if isinstance(raw, dict) else {}
     rate = str(raw.get("rate", DEFAULT_RENDER_OPTS["rate"])).lower()
     return {
         "fast": _cel_flag(raw.get("fast", DEFAULT_RENDER_OPTS["fast"])),
@@ -245,10 +245,14 @@ def _render_opts(job):
     }
 
 
+def _render_opts(job):
+    return _clamp_render_opts(job.get("render_opts"))
+
+
 def _set_render_opts(job, body):
     if not isinstance(body, dict):
         raise ValueError("send the render options as JSON")
-    job["render_opts"] = _render_opts({**_render_opts(job), **{k: v for k, v in body.items() if k in DEFAULT_RENDER_OPTS}})
+    job["render_opts"] = _clamp_render_opts({**_render_opts(job), **{k: v for k, v in body.items() if k in DEFAULT_RENDER_OPTS}})
     job["render_opts_rev"] = time.time()
     _save(job)
     return _public(job)
@@ -626,7 +630,7 @@ def _public(job):
 def _older_than_shots(job, kind):
     """True when a rendered movie was made before the last hand edit of the shots, the last character change,
     or the last change to the titles, captions, performance knobs or background."""
-    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev", "background_rev", "render_opts_rev", "look_rev"))
+    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev", "background_rev", "render_opts_rev"))
     path = os.path.join(RENDERS, f"{job['id']}-{kind}.mp4")
     return bool(rev) and os.path.isfile(path) and os.path.getmtime(path) < rev
 
@@ -1155,12 +1159,16 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
     _save(job)
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    scene_args = []
+    look = _cast_look(job) or _load_look()
+    # Shader to RGB (cel and mood light) is an Eevee node. Cycles renders those materials black.
+    if cycles and (_cel_flag(look.get("cel")) or _cel_flag(look.get("mood"))):
+        cycles = False
+        job["log"] = (job.get("log") or []) + ["cel and mood light need Eevee, so this export stays on Eevee"]
     if cycles:
         env["CAPLANTHE_ENGINE"] = "cycles"
     else:
         env.pop("CAPLANTHE_ENGINE", None)
-    scene_args = []
-    look = _cast_look(job) or _load_look()
     try:
         if _has_custom(job):
             scene_args = ["--scene", _ensure_cast(job, look)]
@@ -1395,23 +1403,6 @@ def _save_look(look):
     os.makedirs(JOBS, exist_ok=True)
     with open(LOOK_PATH, "w", encoding="utf-8") as fh:
         json.dump(look, fh)
-
-
-def _store_look(job, body):
-    """Save the Look-tab settings for the next preview/export without rendering a still (the Output tab's Mood light
-    toggle). Renders put the saved look on the scene before they start."""
-    if not isinstance(body, dict):
-        raise ValueError("send the look as JSON")
-    look = _clamp_look(body)
-    if _has_custom(job):
-        os.makedirs(_cast_dir(job), exist_ok=True)
-        with open(_cast_look_path(job), "w", encoding="utf-8") as fh:
-            json.dump(look, fh)
-    else:
-        _save_look(look)
-    job["look_rev"] = time.time()
-    _save(job)
-    return _public(job)
 
 
 def _load_presets():
@@ -1888,8 +1879,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, _public(job))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "performance":
             return self._job_json(parts[2], _set_performance, "the performance knobs")
-        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "look-save":
-            return self._job_json(parts[2], _store_look, "the look")
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "render-options":
             return self._job_json(parts[2], _set_render_opts, "the render options")
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "background":
@@ -2029,11 +2018,14 @@ class Handler(BaseHTTPRequestHandler):
                     job["aspect"] = ASPECT_OF[res]
                     samples = int(body.get("samples") or 8)
                     samples = min(64, max(4, samples))
-                    if _render_opts(job)["fast"] and not bool(body.get("cycles")):
+                    cycles = bool(body.get("cycles"))
+                    look_now = _cast_look(job) or _load_look()
+                    if cycles and (_cel_flag(look_now.get("cel")) or _cel_flag(look_now.get("mood"))):
+                        cycles = False          # Shader to RGB is Eevee-only; Cycles would render the look black
+                    if _render_opts(job)["fast"] and not cycles:
                         samples = min(16, max(8, samples))      # fast Eevee: 8-16 samples
                     chunk = 120
                     max_seconds = float(body.get("seconds") or 0)
-                    cycles = bool(body.get("cycles"))
             except (TypeError, ValueError) as ex:
                 _release_render()
                 return self._json(400, {"error": str(ex)})

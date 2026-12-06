@@ -386,22 +386,6 @@ export function App() {
     }, 200);
   }
 
-  // The Output tab's Mood light switch: keeps the Look tab's settings and saves them for the next preview/export.
-  async function toggleMood(on: boolean) {
-    if (!job) return;
-    const next: Look = { ...look, ...(on ? { mood: 1, cel: 0 } : { mood: 0 }) };
-    setLook(next);
-    setActivePreset("");
-    setErr("");
-    try {
-      absorb(await api.saveLook(job.id, next));
-      setNote(on ? "Mood light is on for the next preview and export." : "Mood light is off.");
-    } catch (e) {
-      setLook(look);
-      setErr(e instanceof Error ? e.message : "could not save the look");
-    }
-  }
-
   async function saveRenderOpts(patch: Partial<RenderOptions>) {
     if (!job) return;
     setErr("");
@@ -1169,14 +1153,6 @@ export function App() {
                 {!!job?.captions?.length && <small className="hint">{job.captions.length} captions on this cut.</small>}
               </section>
               <section className="group">
-                <h2>Look</h2>
-                <label className="check">
-                  <input type="checkbox" checked={(look.mood ?? 0) === 1} disabled={!job || busy} onChange={(e) => void toggleMood(e.target.checked)} />
-                  Mood light
-                </label>
-                <small className="hint">Coloured suns, hard cel shading and ink outlines. Colours and ink thickness come from the Look tab, which also switches off cel shading while this is on.</small>
-              </section>
-              <section className="group">
                 <h2>Render speed</h2>
                 <label className="check">
                   <input type="checkbox" checked={(job?.render_opts?.fast ?? 1) === 1} disabled={!job || busy} onChange={(e) => void saveRenderOpts({ fast: e.target.checked })} />
@@ -1277,7 +1253,18 @@ export function App() {
                   />
                   <small>0 renders the whole cut.</small>
                 </label>
-                <label className="check"><input type="checkbox" checked={cycles} onChange={(e) => setCycles(e.target.checked)} /> Render with Cycles</label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cycles && (look.cel ?? 0) !== 1 && (look.mood ?? 0) !== 1}
+                    disabled={!job || busy || (look.cel ?? 0) === 1 || (look.mood ?? 0) === 1}
+                    onChange={(e) => setCycles(e.target.checked)}
+                  />
+                  Render with Cycles
+                </label>
+                {((look.cel ?? 0) === 1 || (look.mood ?? 0) === 1) && (
+                  <small className="hint">Cel shading and mood light are Eevee looks. Cycles draws them black, so the export stays on Eevee.</small>
+                )}
                 <button
                   type="button"
                   className="primary with-icon wide"
@@ -1288,7 +1275,8 @@ export function App() {
                     const seconds = Math.min(7200, Math.max(0, typeof exportSeconds === "number" && Number.isFinite(exportSeconds) ? exportSeconds : 0));
                     setExportSamples(samples);
                     setExportSeconds(seconds);
-                    run(() => api.exportJob(job.id, exportRes, samples, seconds, cycles, aspect), "Starting the export…");
+                    const useCycles = cycles && (look.cel ?? 0) !== 1 && (look.mood ?? 0) !== 1;
+                    run(() => api.exportJob(job.id, exportRes, samples, seconds, useCycles, aspect), "Starting the export…");
                   }}
                 >
                   <Icon name="export" size={14} /> Export
