@@ -1,4 +1,4 @@
-import type { Aspect, Background, CaptionCue, Host, HostNames, Job, Look, Performance, Preset, Titles } from "./types";
+import type { Aspect, Background, CaptionCue, Host, HostNames, Job, Look, Performance, Preset, RenderOptions, Titles } from "./types";
 import { hostNamesOf } from "./types";
 import { shortCamName } from "./shots";
 
@@ -69,6 +69,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seconds, samples: 16, aspect }),
     }).then((r) => read<Job>(r)),
+  saveLook: (id: string, look: Look) =>
+    fetch("/api/jobs/" + id + "/look-save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(look),
+    }).then((r) => read<Job>(r)),
   lookStill: (id: string, look: Look, seconds: number, aspect?: Aspect) =>
     fetch("/api/jobs/" + id + "/look", {
       method: "POST",
@@ -92,6 +98,12 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(knobs),
+    }).then((r) => read<Job>(r)),
+  setRenderOptions: (id: string, opts: Partial<RenderOptions>) =>
+    fetch("/api/jobs/" + id + "/render-options", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
     }).then((r) => read<Job>(r)),
   setTitles: (id: string, titles: Partial<Titles>) =>
     fetch("/api/jobs/" + id + "/titles", {

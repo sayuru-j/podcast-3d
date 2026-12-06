@@ -8,13 +8,15 @@ On (--cel 1):
     with Shader to RGB -> constant colour ramp (lit / mid / cool dark shadow) plus a small Ben-Day dot screen
     that only shows in the shadow band. Emissive, glass, see-through, mouth-cavity and teeth materials
     keep their original look. The originals are left untouched (a fake user keeps them alive).
-  * Ink: Freestyle line sets (thick silhouette/border, thin crease) in near-black. Freestyle is CPU work
-    per frame; set CAPLANTHE_CEL_INK=0 to skip the lines on long renders.
+  * Ink: GPU inverted hulls - a Solidify shell with flipped normals and a back-face-culled near-black emission
+    material, with a wobbling per-vertex thickness. Drawn in the normal Eevee pass (the old Freestyle line sets were
+    CPU work per frame). CAPLANTHE_CEL_INK=0 skips the outline.
   * Compositor: a subtle RGB misregistration inserted just before the Composite node, fed from whatever
     fed the Composite (glare, vignette and the rest of the grade stay in the chain).
   * View: Standard view transform, look None, so the flat colours stay punchy.
 Off (--cel 0): undoes exactly what --cel 1 did (materials swapped back, cel copies/node groups/line styles
-removed, the original Composite link, Freestyle settings, view transform and look restored). When cel was
+removed, hull modifiers/ink slots gone, the original Composite link, view transform and look restored; Freestyle
+settings from older saves too). When cel was
 never enabled it changes nothing.
 
 Enabling again rebuilds the toon copies from the current original materials, so edits other scripts make to
@@ -235,46 +237,109 @@ def _restore_materials():
     return len(copies)
 
 
-# ============================================================ freestyle ink
+# ============================================================ inverted-hull ink (GPU)
+# A Solidify shell with flipped normals and a back-face-culled black emission material draws the outline in the
+# normal Eevee pass. The old Freestyle line sets ran on the CPU for every frame and were the slowest part of the
+# cel look; _disable_ink() below still removes them from blends saved by that version.
+INK_MAT = NODE_PREFIX + "InkHull"
+HULL_MOD = NODE_PREFIX + "Hull"
+HULL_VG = NODE_PREFIX + "InkW"
+INK_THICK = 0.016         # metres of outline on props
+CHAR_INK_SCALE = 0.8      # characters get a slightly finer line than props
+INK_JITTER = 0.45         # 0 = even line, 1 = strongly varying (hand-inked wobble)
+INK_FREQ = 9.0            # wobble blobs per metre
+NO_HULL_WORDS = ("lid", "mouthcav", "cove", "slats", "vuface", "notebook", "nbcover")   # planes / tiny / wall
+
+
+def _ink_material():
+    m = bpy.data.materials.get(INK_MAT)
+    if m is not None:
+        bpy.data.materials.remove(m)
+    m = bpy.data.materials.new(INK_MAT)
+    m.use_nodes = True
+    nt = m.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (*INK, 1.0); em.inputs["Strength"].default_value = 1.0
+    nt.links.new(em.outputs[0], out.inputs["Surface"])
+    m.use_backface_culling = True               # hide the near side of the flipped shell
+    for attr in ("use_backface_culling_shadow", "use_backface_culling_lightprobe_volume"):
+        if hasattr(m, attr):
+            setattr(m, attr, True)
+    m.use_fake_user = True
+    return m
+
+
+def _scale_of(o):
+    s = o.matrix_world.to_scale()
+    return max((abs(s.x) + abs(s.y) + abs(s.z)) / 3.0, 1e-6)
+
+
+def _hull_targets():
+    for o in bpy.data.objects:
+        if o.type != "MESH" or o.hide_render or not o.data.polygons or len(o.data.polygons) < 4:
+            continue
+        n = o.name.lower()
+        if any(w in n for w in NO_HULL_WORDS):
+            continue
+        mats = [s.material for s in o.material_slots if s.material]
+        if not mats or any(any(w in m.name.lower() for w in SKIP_WORDS) for m in mats):
+            continue
+        yield o
+
+
 def _enable_ink(scene, saved):
-    r = scene.render
-    saved["fs"] = {"use_freestyle": r.use_freestyle, "mode": r.line_thickness_mode, "thick": r.line_thickness,
-                   "layers": {}}
-    r.use_freestyle = True
-    r.line_thickness_mode = "RELATIVE"      # scales with the render height (1.0 at 480 px)
-    r.line_thickness = 1.0
-    for vl in scene.view_layers:
-        fs = vl.freestyle_settings
-        saved["fs"]["layers"][vl.name] = {
-            "use": vl.use_freestyle, "crease": fs.crease_angle, "culling": fs.use_culling,
-            "sets": {ls.name: ls.show_render for ls in fs.linesets}}
-        vl.use_freestyle = True
-        fs.crease_angle = 2.0               # radians (~115 deg): only real creases, not every low-poly facet
-        fs.use_culling = True
-        for ls in fs.linesets:
-            ls.show_render = False
-        for name, types, thick, mn, mx in (("Silhouette", ("silhouette", "border", "external_contour"), 1.35, 0.6, 1.7),
-                                           ("Crease", ("crease",), 0.55, 0.3, 0.7)):
-            before = set(bpy.data.linestyles)
-            ls = fs.linesets.new(NODE_PREFIX + name)
-            for extra in set(bpy.data.linestyles) - before:
-                if extra is not ls.linestyle:
-                    bpy.data.linestyles.remove(extra)
-            style = ls.linestyle if ls.linestyle and ls.linestyle not in before else bpy.data.linestyles.new(NODE_PREFIX + name)
-            style.name = NODE_PREFIX + name
-            ls.linestyle = style
-            ls.select_by_visibility = True; ls.visibility = "VISIBLE"
-            ls.select_by_edge_types = True
-            for t in ("silhouette", "border", "crease", "ridge_valley", "suggestive_contour", "material_boundary",
-                      "contour", "external_contour", "edge_mark"):
-                setattr(ls, "select_" + t, t in types)
-            style.color = INK
-            style.thickness = thick
-            style.thickness_position = "CENTER"
-            style.caps = "ROUND"
-            style.chaining = "PLAIN"
-            cal = style.thickness_modifiers.new(name="ink", type="CALLIGRAPHY")
-            cal.orientation = 0.7854; cal.thickness_min = thick * mn; cal.thickness_max = thick * mx
+    from mathutils import Vector, noise
+    ink = _ink_material()
+    done = {}                                   # mesh data -> number of original slots (shared meshes get one ink slot set)
+    count = 0
+    for o in _hull_targets():
+        me = o.data
+        if me.name not in done:
+            done[me.name] = len(o.material_slots)
+            for _ in range(done[me.name]):
+                me.materials.append(ink)
+        n_slots = done[me.name]
+        vg = o.vertex_groups.get(HULL_VG) or o.vertex_groups.new(name=HULL_VG)
+        for v in me.vertices:
+            p = v.co * INK_FREQ
+            smooth = 0.5 + 0.5 * noise.noise(p + Vector((11.3, 4.1, 7.7)))
+            grain = 0.5 + 0.5 * noise.noise(p * 3.7 + Vector((2.9, 8.2, 1.3)))
+            w = (1.0 - INK_JITTER) + INK_JITTER * (0.15 + 0.85 * (0.7 * smooth + 0.3 * grain))
+            vg.add([v.index], min(max(w, 0.05), 1.0), "REPLACE")
+        char = o.parent is not None and o.parent.type == "ARMATURE"
+        md = o.modifiers.new(HULL_MOD, "SOLIDIFY")
+        md.thickness = INK_THICK * (CHAR_INK_SCALE if char else 1.0) / _scale_of(o)
+        md.offset = 1.0
+        md.use_flip_normals = True
+        md.use_rim = False
+        md.material_offset = n_slots
+        md.vertex_group = vg.name
+        md.thickness_vertex_group = 0.05
+        count += 1
+    saved["hull"] = count
+
+
+def _hull_off(scene):
+    """Remove the hull modifiers, weight groups and the ink slots again (also cleans up after a crash)."""
+    ink = bpy.data.materials.get(INK_MAT)
+    for o in bpy.data.objects:
+        if o.type != "MESH":
+            continue
+        md = o.modifiers.get(HULL_MOD)
+        if md is not None:
+            o.modifiers.remove(md)
+        vg = o.vertex_groups.get(HULL_VG)
+        if vg is not None:
+            o.vertex_groups.remove(vg)
+    if ink is not None:
+        for me in bpy.data.meshes:
+            for i in reversed(range(len(me.materials))):
+                if me.materials[i] == ink:
+                    me.materials.pop(index=i)
+        bpy.data.materials.remove(ink)
 
 
 def _disable_ink(scene, saved):
@@ -376,8 +441,9 @@ def _disable_comp(scene, saved):
 def _disable_cel(scene):
     raw = scene.get(SAVE_KEY)
     saved = json.loads(raw) if raw else {}
+    _hull_off(scene)
     n = _restore_materials()
-    _disable_ink(scene, saved)
+    _disable_ink(scene, saved)      # Freestyle lines from blends saved by the older version
     _disable_comp(scene, saved)
     if "view" in saved:
         try:
@@ -402,7 +468,7 @@ def _enable_cel(scene):
     n = _swap_materials()
     ink = os.environ.get("CAPLANTHE_CEL_INK", "1").strip().lower() not in ("0", "false", "no", "off")
     if ink:
-        _enable_ink(scene, saved)           # Freestyle runs on the CPU; CAPLANTHE_CEL_INK=0 skips it for speed
+        _enable_ink(scene, saved)           # GPU inverted hulls; CAPLANTHE_CEL_INK=0 skips the outline
     _enable_comp(scene, saved)
     try:
         scene.view_settings.view_transform = "Standard"
@@ -411,7 +477,7 @@ def _enable_cel(scene):
         print("CEL view transform:", ex)
     scene[SAVE_KEY] = json.dumps(saved)
     scene[STATE_KEY] = 1
-    print(f"CEL on (spider-verse): {n} toon materials, {'ink lines' if ink else 'no ink (CAPLANTHE_CEL_INK=0)'}, misregistration")
+    print(f"CEL on (spider-verse): {n} toon materials, {'hull ink' if ink else 'no ink (CAPLANTHE_CEL_INK=0)'}, misregistration")
 
 
 def apply_cel(enabled):

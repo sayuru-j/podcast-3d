@@ -219,8 +219,85 @@ if "--cel" in argv or "--mood" in argv:
         from apply_cel import apply_cel
         apply_cel(CEL == 1)
 
+# ------------------------------------------------------------ render speed options (all optional, off by default here)
+FAST = int(arg("--fast", 0, int) or 0)      # Eevee: <=16 samples, no raytracing, hard shadows
+LEAN = int(arg("--lean", 0, int) or 0)      # no motion blur, small shadow maps, capped at 1080p
+RATE = (arg("--rate", "full") or "full").lower()   # full | twos (characters held 2 frames) | half (12 fps: every other frame)
+FRAMES_DIR = arg("--frames-dir")            # PNG sequence (resumable) instead of a chunk movie
+ENGINE_CYCLES = os.environ.get("CAPLANTHE_ENGINE", "").lower() == "cycles"
+
+def odd_start(f):
+    """First blender frame >= f that is rendered when the rate is 12 fps (odd frames; the even one repeats it)."""
+    return f if f % 2 == 1 else f + 1
+
+def step_characters():
+    """Characters on twos: a Stepped modifier holds every f-curve of everything but the camera for two frames.
+    Odd frames carry the value, the even frame repeats it, so it matches the 12 fps mode exactly. The camera keeps
+    full 24 fps motion. Rig NLA loops (idle breathing) are stepped too."""
+    cam_names = {o.name for o in bpy.data.objects if o.type == 'CAMERA'}
+    seen = set()
+    def hold(action):
+        if action is None or action.name in seen:
+            return
+        seen.add(action.name)
+        for fc in action.fcurves:
+            if any(m.type == 'STEPPED' for m in fc.modifiers):
+                continue
+            m = fc.modifiers.new('STEPPED')
+            m.frame_step = 2.0; m.frame_offset = 1.0
+            m.use_frame_start = False; m.use_frame_end = False
+    for o in bpy.data.objects:
+        if o.name in cam_names:
+            continue
+        ad = o.animation_data
+        if ad is None:
+            continue
+        hold(ad.action)
+        for tr in ad.nla_tracks:
+            for st in tr.strips:
+                hold(st.action)
+    for data in (bpy.data.shape_keys, bpy.data.materials):
+        for d in data:
+            ad = d.animation_data
+            if ad is not None:
+                hold(ad.action)
+
+def cap_1080(w, h):
+    """Fit inside 1920x1080 (or 1080x1920 for tall frames) keeping the aspect ratio, even sizes."""
+    long_cap, short_cap = 1920, 1080
+    f = min(1.0, long_cap / max(w, h), short_cap / min(w, h))
+    if f >= 1.0:
+        return w, h
+    return max(2, int(w * f) // 2 * 2), max(2, int(h * f) // 2 * 2)
+
+if FAST and not ENGINE_CYCLES:
+    SAMPLES = min(16, SAMPLES)
+    for name, val in (("use_raytracing", False), ("use_soft_shadows", False)):
+        try:
+            setattr(s.eevee, name, val)
+        except Exception as ex:
+            print("FAST skip", name, ex)
+if LEAN:
+    s.render.use_motion_blur = False
+    for name, val in (("use_motion_blur", False), ("use_motion_blur_next", False)):
+        for holder in (s.eevee, getattr(s, "cycles", None)):
+            if holder is not None and hasattr(holder, name):
+                try:
+                    setattr(holder, name, val)
+                except Exception:
+                    pass
+    for name, val in (("shadow_resolution_scale", 0.5), ("shadow_cube_size", '256'), ("shadow_cascade_size", '512')):
+        try:
+            setattr(s.eevee, name, val)
+        except Exception as ex:
+            print("LEAN skip", name, ex)
+if RATE == "twos" and not STILL:
+    step_characters()
+
 # ------------------------------------------------------------ render
 s.frame_start = START + 1; s.frame_end = END
+if RATE == "half" and not STILL:
+    s.frame_start = odd_start(START + 1); s.frame_step = 2
 s.eevee.taa_render_samples = SAMPLES; s.render.resolution_percentage = PCT
 if os.environ.get("CAPLANTHE_ENGINE", "").lower() == "cycles":
     # RTX path for a test render. OptiX on Turing, CUDA if OptiX has no devices. Default stays Eevee.
@@ -249,6 +326,14 @@ if os.environ.get("CAPLANTHE_ENGINE", "").lower() == "cycles":
 RES = arg("--res")
 if RES:
     s.render.resolution_x, s.render.resolution_y = map(int, RES.lower().split("x")); s.render.resolution_percentage = 100
+if LEAN:
+    # the 1080p cap applies to the size actually rendered (resolution x percentage)
+    ew = s.render.resolution_x * s.render.resolution_percentage // 100
+    eh = s.render.resolution_y * s.render.resolution_percentage // 100
+    cw, chh = cap_1080(ew, eh)
+    if (cw, chh) != (ew, eh):
+        s.render.resolution_x, s.render.resolution_y = cw, chh; s.render.resolution_percentage = 100
+        print(f"LEAN capped {ew}x{eh} -> {cw}x{chh}")
 if ASPECT in ("1x1", "9x16"):
     # landscape cameras are kept; only the sensor fit changes: square fits the vertical axis, tall keeps the
     # landscape horizontal field of view so both hosts stay in frame
@@ -260,12 +345,27 @@ if STILL:
     fr_still = arg("--frame", START, int)
     s.frame_set(fr_still + 1); s.render.filepath = STILL; bpy.ops.render.render(write_still=True)
 else:
-    out_abs = os.path.abspath(OUT)
-    os.makedirs(os.path.dirname(out_abs), exist_ok=True)
-    s.render.image_settings.file_format = 'FFMPEG'
-    s.render.ffmpeg.format = 'MPEG4'; s.render.ffmpeg.codec = 'H264'; s.render.ffmpeg.constant_rate_factor = 'HIGH'
-    s.render.ffmpeg.ffmpeg_preset = 'GOOD'; s.render.ffmpeg.gopsize = FPS; s.render.ffmpeg.audio_codec = 'NONE'
-    # A relative path is not opened by the ffmpeg writer in this Blender build, so the chunk file never appears.
-    s.render.filepath = out_abs; s.render.use_file_extension = False
-    t0 = time.time(); bpy.ops.render.render(animation=True); el = time.time() - t0
+    if s.frame_start > s.frame_end:
+        print("CHUNK_DONE frames=0 seconds=0.0 per_frame=0.00"); sys.exit(0)
+    t0 = time.time()
+    if FRAMES_DIR:
+        # PNG sequence: a crashed chunk resumes because frames already on disk are skipped (no overwrite, no placeholder).
+        fdir = os.path.abspath(FRAMES_DIR)
+        os.makedirs(fdir, exist_ok=True)
+        s.render.image_settings.file_format = 'PNG'
+        s.render.image_settings.color_mode = 'RGB'
+        s.render.image_settings.color_depth = '8'
+        s.render.image_settings.compression = 15
+        s.render.filepath = os.path.join(fdir, "f_")      # absolute: a relative path lands in the drive root
+        s.render.use_file_extension = True
+        s.render.use_overwrite = False; s.render.use_placeholder = False
+    else:
+        out_abs = os.path.abspath(OUT)
+        os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+        s.render.image_settings.file_format = 'FFMPEG'
+        s.render.ffmpeg.format = 'MPEG4'; s.render.ffmpeg.codec = 'H264'; s.render.ffmpeg.constant_rate_factor = 'HIGH'
+        s.render.ffmpeg.ffmpeg_preset = 'GOOD'; s.render.ffmpeg.gopsize = FPS; s.render.ffmpeg.audio_codec = 'NONE'
+        # A relative path is not opened by the ffmpeg writer in this Blender build, so the chunk file never appears.
+        s.render.filepath = out_abs; s.render.use_file_extension = False
+    bpy.ops.render.render(animation=True); el = time.time() - t0
     print(f"CHUNK_DONE frames={END - START} seconds={el:.1f} per_frame={el / max(1, END - START):.2f}")

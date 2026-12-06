@@ -10,7 +10,7 @@ import { ShotGuide, type ShotPatch } from "./ShotGuide";
 import { cutStyles, describeCam, paletteFor, seatClass } from "./shots";
 import { Timeline } from "./Timeline";
 import { Characters } from "./Characters";
-import { busyPhase, DEFAULT_BACKGROUND, DEFAULT_PERFORMANCE, FALLBACK_BG_PRESETS, hostNamesOf, type Aspect, type Background, type BackgroundPresetInfo, type CaptionCue, type Host, type HostNames, type Job, type Look, type Performance, type Preset } from "./types";
+import { busyPhase, DEFAULT_BACKGROUND, DEFAULT_PERFORMANCE, FALLBACK_BG_PRESETS, hostNamesOf, type Aspect, type Background, type BackgroundPresetInfo, type CaptionCue, type Host, type HostNames, type Job, type Look, type Performance, type Preset, type RenderOptions } from "./types";
 
 const DOCK_MIN = 190;
 const DOCK_DEFAULT = 236;
@@ -344,7 +344,7 @@ export function App() {
     setJob((cur) => cur && cur.id === next.id ? {
       ...cur,
       performance: next.performance, titles: next.titles, captions: next.captions, titles_rev: next.titles_rev,
-      performance_rev: next.performance_rev, preview_stale: next.preview_stale, export_stale: next.export_stale,
+      performance_rev: next.performance_rev, render_opts: next.render_opts, resume_frames: next.resume_frames, preview_stale: next.preview_stale, export_stale: next.export_stale,
       last_outputs: next.last_outputs, aspect: next.aspect, format_res: next.format_res,
       background: next.background, background_rev: next.background_rev, background_presets: next.background_presets,
     } : cur);
@@ -384,6 +384,40 @@ export function App() {
     perfTimer.current = window.setTimeout(() => {
       api.setPerformance(id, next).then(absorb).catch((e) => setErr(e instanceof Error ? e.message : "could not save the performance"));
     }, 200);
+  }
+
+  // The Output tab's Mood light switch: keeps the Look tab's settings and saves them for the next preview/export.
+  async function toggleMood(on: boolean) {
+    if (!job) return;
+    const next: Look = { ...look, ...(on ? { mood: 1, cel: 0 } : { mood: 0 }) };
+    setLook(next);
+    setActivePreset("");
+    setErr("");
+    try {
+      absorb(await api.saveLook(job.id, next));
+      setNote(on ? "Mood light is on for the next preview and export." : "Mood light is off.");
+    } catch (e) {
+      setLook(look);
+      setErr(e instanceof Error ? e.message : "could not save the look");
+    }
+  }
+
+  async function saveRenderOpts(patch: Partial<RenderOptions>) {
+    if (!job) return;
+    setErr("");
+    setJob((cur) => cur && cur.id === job.id ? {
+      ...cur,
+      render_opts: {
+        fast: patch.fast !== undefined ? (patch.fast ? 1 : 0) : (cur.render_opts?.fast ?? 1),
+        lean: patch.lean !== undefined ? (patch.lean ? 1 : 0) : (cur.render_opts?.lean ?? 1),
+        rate: patch.rate ?? cur.render_opts?.rate ?? "full",
+      },
+    } : cur);
+    try {
+      absorb(await api.setRenderOptions(job.id, patch));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "could not save the render options");
+    }
   }
 
   async function saveTitles(patch: { intro?: string; outro?: string; lower_thirds?: boolean }) {
@@ -1133,6 +1167,49 @@ export function App() {
                   </button>
                 </div>
                 {!!job?.captions?.length && <small className="hint">{job.captions.length} captions on this cut.</small>}
+              </section>
+              <section className="group">
+                <h2>Look</h2>
+                <label className="check">
+                  <input type="checkbox" checked={(look.mood ?? 0) === 1} disabled={!job || busy} onChange={(e) => void toggleMood(e.target.checked)} />
+                  Mood light
+                </label>
+                <small className="hint">Coloured suns, hard cel shading and ink outlines. Colours and ink thickness come from the Look tab, which also switches off cel shading while this is on.</small>
+              </section>
+              <section className="group">
+                <h2>Render speed</h2>
+                <label className="check">
+                  <input type="checkbox" checked={(job?.render_opts?.fast ?? 1) === 1} disabled={!job || busy} onChange={(e) => void saveRenderOpts({ fast: e.target.checked })} />
+                  Fast Eevee
+                </label>
+                <small className="hint">8–16 samples, no raytracing, hard shadows. Cel outlines use GPU hulls, not Freestyle.</small>
+                <label className="check">
+                  <input type="checkbox" checked={(job?.render_opts?.lean ?? 1) === 1} disabled={!job || busy} onChange={(e) => void saveRenderOpts({ lean: e.target.checked })} />
+                  Lean frame
+                </label>
+                <small className="hint">No motion blur, smaller shadow maps, output capped at 1080p.</small>
+                <div className="segmented fill" role="group" aria-label="Frame rate">
+                  {([["full", "24 fps"], ["twos", "Twos"], ["half", "12 fps"]] as const).map(([id, label]) => (
+                    <button key={id} type="button" className={"seg " + ((job?.render_opts?.rate ?? "full") === id ? "on" : "")} disabled={!job || busy} onClick={() => void saveRenderOpts({ rate: id })}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <small className="hint">
+                  {(job?.render_opts?.rate ?? "full") === "twos"
+                    ? "Characters hold each pose for two frames; the camera stays smooth."
+                    : (job?.render_opts?.rate ?? "full") === "half"
+                      ? "Renders every other frame (half the time) and repeats it, camera included."
+                      : "Every frame is rendered."}
+                  {" "}Frames are saved as an image sequence, so a stopped render resumes where it ended.
+                </small>
+                {job?.resume_frames && (job.resume_frames.preview || job.resume_frames.export) ? (
+                  <small className="hint">
+                    Stopped render on disk:
+                    {job.resume_frames.preview ? " preview " + job.resume_frames.preview + " frames" : ""}
+                    {job.resume_frames.export ? " export " + job.resume_frames.export + " frames" : ""}. Rendering again with the same settings picks up from there.
+                  </small>
+                ) : null}
               </section>
               <section className="group">
                 <h2>Preview</h2>

@@ -61,6 +61,9 @@ export type Job = {
   captions?: CaptionCue[];
   titles_rev?: number;
   performance_rev?: number;
+  render_opts?: { fast: number; lean: number; rate: FrameRate };
+  /** frames a stopped preview/export left on disk; the next run resumes them when nothing changed */
+  resume_frames?: Partial<Record<"preview" | "export", number>>;
   aspect?: Aspect;
   format_res?: string;
   eta_seconds?: number | null;
@@ -130,6 +133,13 @@ export type Performance = {
 };
 
 export const DEFAULT_PERFORMANCE: Performance = { jaw: 0.55, gesture: 1, look_partner: 0.5, blink: 1 };
+
+export type FrameRate = "full" | "twos" | "half";
+
+/** Output-tab speed options. fast: Eevee 8-16 samples, no raytracing, hard shadows. lean: no motion blur, small
+ *  shadow maps, 1080p cap. rate: full 24 fps, twos (characters held 2 frames), half (12 fps). */
+export type RenderOptions = { fast: boolean; lean: boolean; rate: FrameRate };
+export const DEFAULT_RENDER_OPTIONS: RenderOptions = { fast: true, lean: true, rate: "full" };
 
 export type Titles = {
   intro: string;

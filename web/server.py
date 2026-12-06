@@ -7,6 +7,7 @@
 Uses the existing pipeline (analyze_audio.py, run_episode.py). One render at a time.
 """
 import cgi
+import hashlib
 import json
 import math
 import os
@@ -228,10 +229,66 @@ def _set_performance(job, body):
     return _public(job)
 
 
+RATE_MODES = ("full", "twos", "half")
+DEFAULT_RENDER_OPTS = {"fast": 1, "lean": 1, "rate": "full"}
+
+
+def _render_opts(job):
+    """Output-tab speed options. fast: Eevee at 8-16 samples, no raytracing, hard shadows. lean: no motion blur, small
+    shadow maps, 1080p cap. rate: full = 24 fps, twos = characters held for 2 frames, half = 12 fps."""
+    raw = job.get("render_opts") if isinstance(job.get("render_opts"), dict) else {}
+    rate = str(raw.get("rate", DEFAULT_RENDER_OPTS["rate"])).lower()
+    return {
+        "fast": _cel_flag(raw.get("fast", DEFAULT_RENDER_OPTS["fast"])),
+        "lean": _cel_flag(raw.get("lean", DEFAULT_RENDER_OPTS["lean"])),
+        "rate": rate if rate in RATE_MODES else DEFAULT_RENDER_OPTS["rate"],
+    }
+
+
+def _set_render_opts(job, body):
+    if not isinstance(body, dict):
+        raise ValueError("send the render options as JSON")
+    job["render_opts"] = _render_opts({**_render_opts(job), **{k: v for k, v in body.items() if k in DEFAULT_RENDER_OPTS}})
+    job["render_opts_rev"] = time.time()
+    _save(job)
+    return _public(job)
+
+
+def _resume_key(job, kind, res, samples, max_seconds, cycles, chunk):
+    """Hash of everything that changes the picture. Frames left by a stopped render are reused only when it matches."""
+    perf = _plan_paths(job)["perf"]
+    st = os.stat(perf)
+    scripts = os.path.join(ROOT, "scripts")
+    code = max((os.path.getmtime(os.path.join(scripts, f)) for f in os.listdir(scripts) if f.endswith(".py")), default=0)
+    payload = {
+        "kind": kind, "res": res, "samples": samples, "seconds": max_seconds, "cycles": bool(cycles), "chunk": chunk,
+        "look": _cast_look(job) or _load_look(), "bg": _background(job), "perf": _performance(job), "opts": _render_opts(job),
+        "perf_file": [st.st_size, int(st.st_mtime)], "shots_rev": job.get("shots_rev"), "cast_rev": job.get("cast_rev"),
+        "background_rev": job.get("background_rev"), "code": int(code),
+    }
+    return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _resume_info(job):
+    """Frames a stopped preview/export left behind (shown on the Output tab; the next run resumes when nothing changed)."""
+    out = {}
+    for kind in ("preview", "export"):
+        d = os.path.join(ROOT, "work", f"{job['id']}-{kind}", "frames")
+        try:
+            n = sum(1 for f in os.listdir(d) if f.endswith(".png"))
+        except OSError:
+            continue
+        if n:
+            out[kind] = n
+    return out
+
+
 def _perf_chunk_args(job):
     perf = _performance(job)
     look = _cast_look(job) or _load_look()
     args = [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
+    opts = _render_opts(job)
+    args.extend(["--fast", str(opts["fast"]), "--lean", str(opts["lean"]), "--rate", opts["rate"]])
     args.extend(["--cel", str(_cel_flag(look.get("cel", 0)))])
     args.extend(_mood_args(look))
     return args
@@ -552,6 +609,8 @@ def _public(job):
     out["captions"] = _captions(job)
     out["titles_rev"] = float(job.get("titles_rev") or 0)
     out["performance_rev"] = float(job.get("performance_rev") or 0)
+    out["render_opts"] = _render_opts(job)
+    out["resume_frames"] = {} if job.get("phase") in ("previewing", "exporting", "stilling") else _resume_info(job)
     out["aspect"] = job.get("aspect") or "16x9"
     out["format_res"] = job.get("format_res") or ""
     busy = job.get("phase") in ("previewing", "exporting", "stilling")
@@ -567,7 +626,7 @@ def _public(job):
 def _older_than_shots(job, kind):
     """True when a rendered movie was made before the last hand edit of the shots, the last character change,
     or the last change to the titles, captions, performance knobs or background."""
-    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev", "background_rev"))
+    rev = max(float(job.get(key) or 0) for key in ("shots_rev", "cast_rev", "titles_rev", "performance_rev", "background_rev", "render_opts_rev", "look_rev"))
     path = os.path.join(RENDERS, f"{job['id']}-{kind}.mp4")
     return bool(rev) and os.path.isfile(path) and os.path.getmtime(path) < rev
 
@@ -1082,10 +1141,8 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
     out = os.path.join(RENDERS, f"{job['id']}-{kind}.mp4")
     if os.path.isfile(out):
         os.remove(out)
-    # run_episode.py reuses any chunk it finds, so a changed look or shot list needs a clean start.
-    stale_chunks = os.path.join(ROOT, "work", f"{job['id']}-{kind}", "chunks")
-    if os.path.isdir(stale_chunks):
-        shutil.rmtree(stale_chunks, ignore_errors=True)
+    # Frames go to a PNG sequence under work/<id>-<kind>/frames. run_episode.py keeps them when a render stops and
+    # reuses them only while the resume key (look, cut, size, samples, options...) is unchanged; otherwise it starts clean.
     seconds = float(job.get("seconds") or 0)
     span = seconds if not max_seconds else min(seconds, max_seconds)
     job["chunks_total"] = max(1, math.ceil(span * int(job.get("fps") or 24) / chunk))
@@ -1157,7 +1214,8 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
            job["jotha_path"], job["hez_path"], out,
            "--blender", BLENDER, "--res", res, "--aspect", _aspect_of(res), "--samples", str(samples),
            "--jobs", "1", "--chunk", str(chunk), "--max-seconds", str(max_seconds or 0),
-           "--perf", perf] + _perf_chunk_args(job) + titles_args + scene_args
+           "--perf", perf, "--resume-key", _resume_key(job, kind, res, samples, max_seconds, cycles, chunk)
+           ] + _perf_chunk_args(job) + titles_args + scene_args
     try:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     except OSError as ex:
@@ -1182,6 +1240,9 @@ def _render_job(job, kind, res, samples, max_seconds, cycles, chunk):
             if line.startswith("rebuilding"):
                 job["progress"] = "rebuilding the scene"
                 job["progress_pct"] = 16
+            elif line.startswith("resuming"):
+                job["progress"] = line
+                job["progress_pct"] = max(int(job.get("progress_pct") or 0), 20)
             elif line.startswith("render frames"):
                 job["progress"] = line
                 job["progress_pct"] = max(int(job.get("progress_pct") or 0), 22)
@@ -1334,6 +1395,23 @@ def _save_look(look):
     os.makedirs(JOBS, exist_ok=True)
     with open(LOOK_PATH, "w", encoding="utf-8") as fh:
         json.dump(look, fh)
+
+
+def _store_look(job, body):
+    """Save the Look-tab settings for the next preview/export without rendering a still (the Output tab's Mood light
+    toggle). Renders put the saved look on the scene before they start."""
+    if not isinstance(body, dict):
+        raise ValueError("send the look as JSON")
+    look = _clamp_look(body)
+    if _has_custom(job):
+        os.makedirs(_cast_dir(job), exist_ok=True)
+        with open(_cast_look_path(job), "w", encoding="utf-8") as fh:
+            json.dump(look, fh)
+    else:
+        _save_look(look)
+    job["look_rev"] = time.time()
+    _save(job)
+    return _public(job)
 
 
 def _load_presets():
@@ -1810,6 +1888,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, _public(job))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "performance":
             return self._job_json(parts[2], _set_performance, "the performance knobs")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "look-save":
+            return self._job_json(parts[2], _store_look, "the look")
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "render-options":
+            return self._job_json(parts[2], _set_render_opts, "the render options")
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs" and parts[3] == "background":
             job = self._job(parts[2])
             if not job:
@@ -1947,6 +2029,8 @@ class Handler(BaseHTTPRequestHandler):
                     job["aspect"] = ASPECT_OF[res]
                     samples = int(body.get("samples") or 8)
                     samples = min(64, max(4, samples))
+                    if _render_opts(job)["fast"] and not bool(body.get("cycles")):
+                        samples = min(16, max(8, samples))      # fast Eevee: 8-16 samples
                     chunk = 120
                     max_seconds = float(body.get("seconds") or 0)
                     cycles = bool(body.get("cycles"))
