@@ -26,7 +26,8 @@ DIST = os.path.join(WEB, "app", "dist")
 JOBS = os.path.join(ROOT, "work", "ui")
 LOOK_PATH = os.path.join(JOBS, "look.json")
 PRESETS_PATH = os.path.join(JOBS, "presets.json")
-DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1, "cel": 0}
+DEFAULT_LOOK = {"key": 420.0, "graze": 2400.0, "sides": 700.0, "amber": 700.0, "exposure": 0.0, "cove": 0.0, "props": 1, "cel": 0,
+                "mood": 0, "mood_sun": "#ffad50", "mood_key": "#ed50f3", "mood_ink": 0.026, "mood_gobo": 1}
 # Performance knobs (0..1) forwarded to render_chunk.py / run_episode.py.
 DEFAULT_PERFORMANCE = {"jaw": 0.55, "gesture": 1.0, "look_partner": 0.5, "blink": 1.0}
 # Per-project backdrop: built-in cove moods + optional custom FBX with transform.
@@ -232,6 +233,7 @@ def _perf_chunk_args(job):
     look = _cast_look(job) or _load_look()
     args = [arg for key in ("jaw", "gesture", "look_partner", "blink") for arg in ("--" + key.replace("_", "-"), str(perf[key]))]
     args.extend(["--cel", str(_cel_flag(look.get("cel", 0)))])
+    args.extend(_mood_args(look))
     return args
 
 
@@ -1246,6 +1248,7 @@ def _load_look():
         look["cove"] = DEFAULT_LOOK["cove"]
     look["props"] = _props_flag(look["props"])
     look["cel"] = _cel_flag(look.get("cel", DEFAULT_LOOK["cel"]))
+    look.update(_clamp_mood(look))
     return look
 
 
@@ -1261,6 +1264,48 @@ def _cel_flag(value):
     if isinstance(value, str):
         return 1 if value.strip().lower() in ("1", "true", "yes", "on") else 0
     return 1 if value else 0
+
+
+def _hex_colour(value, default):
+    """A '#rrggbb' string from the colour picker, or the default."""
+    text = str(value or "").strip().lower()
+    if len(text) == 7 and text[0] == "#" and all(c in "0123456789abcdef" for c in text[1:]):
+        return text
+    return default
+
+
+def _hex_linear(value):
+    """'#rrggbb' (sRGB) -> 'r,g,b' linear, the form apply_moodlight.py takes."""
+    chan = [int(value[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in chan]
+    return ",".join(f"{c:.4f}" for c in lin)
+
+
+def _clamp_mood(body):
+    """The mood-light look: replaces cel when both are on. Colours are picker hex, ink thickness is in metres."""
+    try:
+        ink = float(body.get("mood_ink", DEFAULT_LOOK["mood_ink"]))
+    except (TypeError, ValueError):
+        ink = DEFAULT_LOOK["mood_ink"]
+    if not math.isfinite(ink):
+        ink = DEFAULT_LOOK["mood_ink"]
+    return {
+        "mood": _cel_flag(body.get("mood", DEFAULT_LOOK["mood"])),
+        "mood_sun": _hex_colour(body.get("mood_sun"), DEFAULT_LOOK["mood_sun"]),
+        "mood_key": _hex_colour(body.get("mood_key"), DEFAULT_LOOK["mood_key"]),
+        "mood_ink": round(float(max(0.005, min(0.06, ink))), 4),
+        "mood_gobo": _cel_flag(body.get("mood_gobo", DEFAULT_LOOK["mood_gobo"])),
+    }
+
+
+def _mood_args(look):
+    """--mood plus its knobs for render_chunk.py / apply_look_knobs.py (the knobs are only needed when mood is on)."""
+    mood = _clamp_mood(look)
+    args = ["--mood", str(mood["mood"])]
+    if mood["mood"]:
+        args.extend(["--mood-sun-color", _hex_linear(mood["mood_sun"]), "--mood-key-color", _hex_linear(mood["mood_key"]),
+                     "--mood-ink-thickness", str(mood["mood_ink"]), "--mood-gobo", "2" if mood["mood_gobo"] else "0"])
+    return args
 
 
 def _clamp_look(body):
@@ -1281,6 +1326,7 @@ def _clamp_look(body):
         "cove": num("cove", 0, 1),
         "props": _props_flag(body.get("props", DEFAULT_LOOK["props"])),
         "cel": _cel_flag(body.get("cel", DEFAULT_LOOK["cel"])),
+        **_clamp_mood(body),
     }
 
 
@@ -1388,7 +1434,7 @@ def _look_knob_args(blend, look):
             "--key", str(look["key"]), "--graze", str(look["graze"]), "--sides", str(look["sides"]),
             "--amber", str(look["amber"]), "--exposure", str(look["exposure"]),
             "--cove", str(look.get("cove", 0.0)), "--props", str(_props_flag(look.get("props", 1))),
-            "--cel", str(_cel_flag(look.get("cel", 0)))]
+            "--cel", str(_cel_flag(look.get("cel", 0)))] + _mood_args(look)
 
 
 def _look_lights_missing(job):

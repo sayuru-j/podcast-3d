@@ -158,6 +158,11 @@ export type Look = {
   cove: number;    // 0 warm brown .. 1 cool gray-blue
   props: number;   // 1 shows the desk props, 0 clears the desk
   cel: number;     // 1 Spider-Verse cel shading, 0 realistic (default)
+  mood: number;    // 1 mood-light look (coloured suns, hard cel, ink hull); replaces cel
+  mood_sun: string;  // '#rrggbb' sun colour
+  mood_key: string;  // '#rrggbb' key colour
+  mood_ink: number;  // outline thickness in metres
+  mood_gobo: number; // 1 sun through a window frame (one pool of light), 0 clean sun
 };
 
 export type Preset = Look & {

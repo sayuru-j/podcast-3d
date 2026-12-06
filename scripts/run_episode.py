@@ -26,6 +26,10 @@ ap.add_argument("--aspect", default="16x9", choices=["16x9", "1x1", "9x16"], hel
 for k in ("jaw", "gesture", "look-partner", "blink"):     # performance knobs, forwarded to render_chunk.py when given
     ap.add_argument("--" + k, default=None)
 ap.add_argument("--cel", default=None, help="1 enables Spider-Verse cel shading in render_chunk; 0 turns it off")
+ap.add_argument("--mood", default=None, help="1 enables the mood-light look (scripts/apply_moodlight.py) in render_chunk, 0 turns it off; replaces --cel when both are 1")
+MOOD_KNOBS = ("sun-color", "sun-strength", "key-color", "key-strength", "ink-thickness", "ink-jitter", "desat", "shadow-color", "gobo")
+for k in MOOD_KNOBS:      # mood-light tuning, forwarded to render_chunk.py when given: colours are linear "R,G,B"; --mood-gobo 0 none, 1 blinds, 2 window
+    ap.add_argument("--mood-" + k, default=None)
 a = ap.parse_args()
 if a.res is None: a.res = {"16x9": "1920x1080", "1x1": "1080x1080", "9x16": "1080x1920"}[a.aspect]
 os.chdir(ROOT)
@@ -66,6 +70,10 @@ knobs = [x for k in ("jaw", "gesture", "look-partner", "blink") if getattr(a, k.
          for x in ("--" + k, str(getattr(a, k.replace("-", "_"))))]
 if a.cel is not None:
     knobs.extend(["--cel", str(a.cel)])
+if a.mood is not None:
+    knobs.extend(["--mood", str(a.mood)])
+    knobs.extend(x for k in MOOD_KNOBS if getattr(a, "mood_" + k.replace("-", "_")) is not None
+                 for x in ("--mood-" + k, str(getattr(a, "mood_" + k.replace("-", "_")))))
 chunks = []; procs = []
 for s in range(0, n, a.chunk):
     e = min(n, s + a.chunk); c = os.path.abspath(os.path.join(work, "chunks", f"c{s:06d}.mp4")); chunks.append(c)

@@ -19,6 +19,7 @@ OUT = arg("--out"); SAMPLES = arg("--samples", 16, int); PCT = arg("--percent", 
 JAW = float(arg("--jaw", 0.55, float)); GESTURE = float(arg("--gesture", 1.0, float))
 LOOK_PARTNER = float(arg("--look-partner", 0.5, float)); BLINK_GAIN = float(arg("--blink", 1.0, float))
 CEL = int(arg("--cel", 0, int) or 0)
+MOOD = int(arg("--mood", 0, int) or 0)       # mood-light look (apply_moodlight.py); wins over --cel. Knobs: --mood-*
 D = np.load(PERF, allow_pickle=False); FPS = int(D["fps"]); N = int(D["n"]); CAMS = [str(c) for c in D["cams"]]
 END = min(N, END if END is not None else N)
 s = bpy.context.scene; s.render.fps = FPS
@@ -205,13 +206,18 @@ for i, tag in enumerate(("Jotha", "Hez")):
         lv = np.clip(ch(f"{tag}.mouth_open") * 1.2, 0, 1)
         fcurve(pv, "rotation_euler", 2, R(1) * (45 - 90 * lv))
 
-# ------------------------------------------------------------ spider-verse cel (optional compositor grade)
-if "--cel" in argv:
+# ------------------------------------------------------------ spider-verse cel / mood-light look (optional)
+if "--cel" in argv or "--mood" in argv:
     _scripts = os.path.dirname(os.path.abspath(__file__))
     if _scripts not in sys.path:
         sys.path.insert(0, _scripts)
-    from apply_cel import apply_cel
-    apply_cel(CEL == 1)
+    if "--mood" in argv:
+        # cel and mood light are mutually exclusive: mood wins and turns cel off; --mood 0 restores the realistic look
+        from apply_moodlight import apply_looks
+        apply_looks(cel=(CEL == 1) if "--cel" in argv else None, mood=(MOOD == 1))
+    else:
+        from apply_cel import apply_cel
+        apply_cel(CEL == 1)
 
 # ------------------------------------------------------------ render
 s.frame_start = START + 1; s.frame_end = END

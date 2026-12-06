@@ -14,7 +14,7 @@ import { busyPhase, DEFAULT_BACKGROUND, DEFAULT_PERFORMANCE, FALLBACK_BG_PRESETS
 
 const DOCK_MIN = 190;
 const DOCK_DEFAULT = 236;
-const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0, cove: 0, props: 1, cel: 0 };
+const emptyLook: Look = { key: 420, graze: 2400, sides: 700, amber: 700, exposure: 0, cove: 0, props: 1, cel: 0, mood: 0, mood_sun: "#ffad50", mood_key: "#ed50f3", mood_ink: 0.026, mood_gobo: 1 };
 
 const FORMATS: { id: Aspect; label: string; sizes: string[] }[] = [
   { id: "16x9", label: "16:9", sizes: ["960x540", "1280x720", "1920x1080"] },
@@ -558,7 +558,9 @@ export function App() {
   }
 
   function loadPreset(row: Preset) {
-    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure, cove: row.cove ?? 0, props: row.props ?? 1, cel: row.cel ?? look.cel ?? 0 });
+    setLook({ key: row.key, graze: row.graze, sides: row.sides, amber: row.amber, exposure: row.exposure, cove: row.cove ?? 0, props: row.props ?? 1, cel: row.cel ?? look.cel ?? 0,
+      mood: row.mood ?? look.mood ?? 0, mood_sun: row.mood_sun ?? look.mood_sun ?? emptyLook.mood_sun, mood_key: row.mood_key ?? look.mood_key ?? emptyLook.mood_key,
+      mood_ink: row.mood_ink ?? look.mood_ink ?? emptyLook.mood_ink, mood_gobo: row.mood_gobo ?? look.mood_gobo ?? 1 });
     setPresetName(row.name);
     setActivePreset(row.id);
     setErr("");
@@ -867,9 +869,35 @@ export function App() {
                   Clear desk (hide the mug, notebook and headphones)
                 </label>
                 <label className="check">
-                  <input type="checkbox" checked={(look.cel ?? 0) === 1} onChange={(e) => editLook({ cel: e.target.checked ? 1 : 0 })} />
+                  <input type="checkbox" checked={(look.cel ?? 0) === 1} onChange={(e) => editLook(e.target.checked ? { cel: 1, mood: 0 } : { cel: 0 })} />
                   Spider-Verse cel shading (posterize + ink lines)
                 </label>
+                <label className="check">
+                  <input type="checkbox" checked={(look.mood ?? 0) === 1} onChange={(e) => editLook(e.target.checked ? { mood: 1, cel: 0 } : { mood: 0 })} />
+                  Mood light (coloured suns, hard cel, ink outlines)
+                </label>
+                {(look.mood ?? 0) === 1 && (
+                  <div className="mood-controls">
+                    <p className="hint">Replaces the studio lights and cel shading while it is on.</p>
+                    <div className="field-row">
+                      <label className="field">
+                        <span>Sun colour</span>
+                        <input type="color" value={look.mood_sun ?? emptyLook.mood_sun} onChange={(e) => editLook({ mood_sun: e.target.value })} />
+                      </label>
+                      <label className="field">
+                        <span>Key colour</span>
+                        <input type="color" value={look.mood_key ?? emptyLook.mood_key} onChange={(e) => editLook({ mood_key: e.target.value })} />
+                      </label>
+                    </div>
+                    <div className="sliders">
+                      <Slider label="Ink thickness" hint="Outline width, millimetres on set" min={6} max={60} step={1} value={Math.round((look.mood_ink ?? emptyLook.mood_ink) * 1000)} onChange={(mm) => editLook({ mood_ink: mm / 1000 })} />
+                    </div>
+                    <label className="check">
+                      <input type="checkbox" checked={(look.mood_gobo ?? 1) === 1} onChange={(e) => editLook({ mood_gobo: e.target.checked ? 1 : 0 })} />
+                      Window light (one hard pool of sun)
+                    </label>
+                  </div>
+                )}
                 <button type="button" className="primary with-icon wide" disabled={!job || busy} onClick={() => job && run(() => api.lookStill(job.id, look, time, aspect), "Updating the lights, then rendering this frame…")}>
                   <Icon name="camera" size={14} /> Apply and render
                 </button>
